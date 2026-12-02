@@ -34,6 +34,38 @@ export function createResultEvents() {
   };
 }
 
+export function createCompletionEvents() {
+  let epoch;
+  let revision = 0;
+  return {
+    read(activity) {
+      if (
+        typeof activity?.epoch !== "string" || !activity.epoch ||
+        !Number.isSafeInteger(activity.revision) || activity.revision < 0
+      ) return [];
+      if (activity.epoch !== epoch) {
+        epoch = activity.epoch;
+        revision = activity.revision;
+        return [];
+      }
+      if (activity.revision <= revision) return [];
+      const previous = revision;
+      revision = activity.revision;
+      return (activity.notifications ?? [])
+        .filter((item) =>
+          item.kind === "completed" &&
+          typeof item.threadId === "string" &&
+          typeof item.key === "string" &&
+          Number.isSafeInteger(item.revision) &&
+          item.revision > previous &&
+          item.revision <= revision,
+        )
+        .map((item) => ({ ...item, epoch }))
+        .sort((left, right) => left.revision - right.revision);
+    },
+  };
+}
+
 // Host notifications are not sorted. Collapse a poll (or results received
 // while the image is loading) to its newest failure, otherwise newest success.
 export function mergeResults(current, incoming) {

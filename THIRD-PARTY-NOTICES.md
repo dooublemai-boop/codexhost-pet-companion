@@ -8,6 +8,8 @@ The extension source and the CodexHost otter are distributed under **LGPL-3.0-on
 
 `assets/codexhost-otter.svg` combines the upstream colored otter and light interior backing from `packages/renderer-extension/src/assets/codexhost-otter-color.svg` and `codexhost-otter-dark.svg`. The renderer adds motion without changing the brand silhouette. `assets/codex.png` is the existing Codex App mark used in the upstream Web sidebar; it identifies official Codex sessions. Product names and marks identify their respective projects.
 
+`assets/codexhost-otter-3d.png` is an AI-assisted adaptation of the CodexHost otter generated through the configured Lingfaku `gpt-image-2` workflow. `scripts/assemble-otter.py` assembles its nine action poses and nine working frames into a 3×6 sheet. The built-in otter renderer uses this sheet for the translucent cyan display, tapping, blinking and tail movement.
+
 `assets/otter-maid-scenes.webp` is project artwork generated with AI assistance through the project's configured Lingfaku image workflow and assembled into a custom 4×7 scene sheet by `scripts/assemble-maid.py`. The sheet contains idle, wave, repair, cry and celebrate scenes. It is not supplied by CodexHost, is not part of the upstream otter artwork, and has no separate artwork license declaration. The bundled metadata identifies it as project artwork; do not attribute it to the upstream CodexHost contributors or apply the upstream otter license to it.
 
 ## Bundled image decoders

@@ -1,12 +1,14 @@
 # Pet Companion · 宠物伙伴
 
-## 1.0.11 · 女仆陪你看任务
+## 1.0.12 · 更聚焦的任务卡片
 
 ![水獭女仆与最新任务玻璃卡片](docs/screenshots/session-overview.png)
 
-独立 CodexHost v2 扩展，主展示角色是**水獭女仆**：空闲时眨眼、悬停时挥手，任务运行时维修服务器；遇到失败会大哭，任务完成后开心庆祝。原版 CodexHost 水獭仍作为离线内置预设保留，可随时切换。
+独立 CodexHost v2 扩展，主展示角色是**水獭女仆**：空闲时眨眼、悬停时挥手，任务运行时维修服务器；遇到失败会大哭，任务完成后开心庆祝。内置 CodexHost 水獭手持半透明青色科技屏，工作时连续点按、眨眼和轻摆尾巴，空闲时也会自然眨眼，可随时切换。
 
 - **桌面浮窗**：置顶陪伴；悬停展开独立玻璃任务卡片，显示运行状态、待处理请求、未读通知及真实 Agent 图标。父会话卡片内叠放子 Agent 图标；悬停或键盘聚焦显示任务摘要，点击可打开对应会话。
+- **完成弹窗**：任务完成时在宠物旁弹出轻盈的独立卡片，多个通知像实体卡片一样错位叠放；点击可打开会话，也可手动关闭。可在浮窗偏好中关闭此效果。
+- **聚焦任务**：只显示活跃的父会话，以及仍有未读通知的已结束父会话。已读的完成任务会收起；打开父会话只标记父会话已读，子 Agent 的通知独立保留。
 - **Web 通知**：当前可见的 CodexHost 标签页收到未读通知时，用当前选择的宠物头像替换网站图标；切走页面、确认通知或停用插件后恢复。
 - **宠物库**：女仆和原版水獭都能离线使用；也可浏览 [Codex Pets](https://codex-pets.net/)、[Petdex](https://petdex.dev/) 和 [CodexPets.net](https://codexpets.net/gallery)，下载时保留作者、来源和素材许可证。
 
@@ -18,7 +20,7 @@
 
 ## 安装与兼容
 
-1. 从 [1.0.11 Release](https://github.com/dooublemai-boop/codexhost-pet-companion/releases/tag/v1.0.11) 下载 `pet-companion.zip`。
+1. 从本地构建取得 `dist/pet-companion.zip`。
 2. Desktop：「设置 → 插件 → 导入」；Web：「插件 → 插件中心 → 导入」。选择 ZIP 并启用。
 3. 插件包内提供女仆与原版水獭两个内置预设；可在插件管理页切换宠物。
 
@@ -44,10 +46,10 @@ npm run package
 
 ## English
 
-Pet Companion 1.0.11 is a standalone `manifestVersion: 2` CodexHost extension featuring the expressive Otter Maid as its primary showcased companion. She blinks at rest, waves on hover, repairs the server during work, cries when a task fails, and celebrates completed tasks. The original CodexHost Otter remains available offline as another built-in pet.
+Pet Companion 1.0.12 is a standalone `manifestVersion: 2` CodexHost extension featuring the expressive Otter Maid and the CodexHost Otter as built-in companions. The maid blinks at rest, waves on hover, repairs the server during work, cries when a task fails, and celebrates completed tasks. The otter holds a translucent cyan display in every pose, taps it continuously during work, blinks naturally and gently sways its tail.
 
 ![Otter Maid with the latest glass task cards](docs/screenshots/session-overview.png)
 
-The persistent Desktop floating window shows independent glass task cards, actual per-session Agent icons, and overlapping child-Agent sessions with task summaries. The visible CodexHost Web tab can use the selected pet avatar for unread notifications. Browse Codex Pets, Petdex, and CodexPets.net for optional market pets.
+The persistent Desktop floating window filters session cards to active parent Threads and completed parent Threads with unread notifications. A task completion can pop up an independent, lightly overlapping stack of real task cards beside the pet. Each card shows the completed task and Agent, and can open or dismiss that notification. Window preferences include a switch for this effect. Opening a parent acknowledges only its own notifications; child-Agent notifications remain independently unread. Cards show actual per-session Agent icons and task summaries. The visible CodexHost Web tab can use the selected pet avatar for unread notifications. Browse Codex Pets, Petdex, and CodexPets.net for optional market pets.
 
-Download the [1.0.11 Release](https://github.com/dooublemai-boop/codexhost-pet-companion/releases/tag/v1.0.11). Import its ZIP in **Desktop → Settings → Plugins → Import** or **Web → Plugins → Plugin Center → Import**. Use a Host build containing [#1332](https://github.com/BytePioneer-AI/codex-host/pull/1332); native windows also require the independent CodexHost Desktop Shell. See [third-party notices](THIRD-PARTY-NOTICES.md) for artwork and codec sources.
+Import the ZIP in **Desktop → Settings → Plugins → Import** or **Web → Plugins → Plugin Center → Import**. Use a Host build containing [#1332](https://github.com/BytePioneer-AI/codex-host/pull/1332); native windows also require the independent CodexHost Desktop Shell. Desktop and Web shared Host API does not expose the main-window unread state, so a session marked read elsewhere may still appear until it is opened from the companion. See [third-party notices](THIRD-PARTY-NOTICES.md) for artwork and codec sources.

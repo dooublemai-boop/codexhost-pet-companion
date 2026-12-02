@@ -117,8 +117,8 @@ it("persists only validated sprites and reloads/removes a library without extern
     { key: DEFAULT_PET_KEY, builtin: true, renderer: "otter" },
     { key: MAID_PET_KEY, builtin: true, renderer: "otter-maid", mime: "image/webp" },
   ]);
-  expect((await library.sprite(DEFAULT_PET_KEY)).toString("utf8")).toContain(
-    'aria-label="CodexHost"',
+  expect((await library.sprite(DEFAULT_PET_KEY)).subarray(0, 8)).toEqual(
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
   );
   const maid = library.get(MAID_PET_KEY);
   expect((await library.sprite(MAID_PET_KEY)).toString("ascii", 0, 4)).toBe("RIFF");
@@ -209,7 +209,10 @@ it("routes native actions through current sessions and acknowledges only the dis
         harness: { id: "claude-code", name: "Claude Code" },
       },
     ],
-    notifications: [{ threadId: "task#1", key: "first", kind: "question", revision: 1 }],
+    notifications: [
+      { threadId: "task#1", key: "first", kind: "question", revision: 1 },
+      { threadId: "task#2", key: "finished", kind: "completed", revision: 1 },
+    ],
   };
   const handlers = new Map();
   cleanup.push(
@@ -239,6 +242,7 @@ it("routes native actions through current sessions and acknowledges only the dis
     }),
   );
   await expect.poll(() => windowUrl).toBeTruthy();
+  expect(handlers.get("status")().settings.completionPopup).toBe(true);
   expect(await (await fetch(new URL("harness?id=claude-code", windowUrl))).json()).toMatchObject({
     id: "claude-code",
     name: "Claude Code",
@@ -250,18 +254,26 @@ it("routes native actions through current sessions and acknowledges only the dis
       headers: { "content-type": "application/json" },
       body: JSON.stringify(input),
     });
-  expect((await action({ type: "open", threadId: "task#1" })).status).toBe(204);
+  expect((await action({
+    type: "open",
+    threadId: "task#1",
+    readThrough: { epoch: "actions", revision: 1 },
+  })).status).toBe(204);
   expect(opened).toBe("/?session=task%231");
+  expect(handlers.get("status")().sessionRead).toEqual([
+    ["task#1", { epoch: "actions", revision: 1 }],
+  ]);
+  expect(handlers.get("status")().activity.notifications).toHaveLength(2);
   expect((await action({ type: "open", threadId: "missing" })).status).toBe(500);
   activity = {
     ...activity,
-    revision: 2,
+    revision: 3,
     notifications: [
       ...activity.notifications,
-      { threadId: "task#1", key: "later", kind: "approval", revision: 2 },
+      { threadId: "task#1", key: "later", kind: "approval", revision: 3 },
     ],
   };
-  await expect.poll(() => handlers.get("status")().activity.revision, { timeout: 4000 }).toBe(2);
+  await expect.poll(() => handlers.get("status")().activity.revision, { timeout: 4000 }).toBe(3);
   expect((await action({ type: "acknowledge", epoch: "actions", revision: 1 })).status).toBe(204);
   const state = await (await fetch(new URL("state", windowUrl))).json();
   expect(state.activity.notifications).toMatchObject([{ key: "later" }]);
@@ -270,16 +282,32 @@ it("routes native actions through current sessions and acknowledges only the dis
     (
       await action({
         type: "configure",
-        values: { hoverExpand: false, lockPosition: true, showStatus: false },
+        values: { hoverExpand: false, completionPopup: false, lockPosition: true, showStatus: false },
       })
     ).status,
   ).toBe(204);
-  expect(settings).toMatchObject({ hoverExpand: false, lockPosition: true, showStatus: false });
+  expect(settings).toMatchObject({ hoverExpand: false, completionPopup: false, lockPosition: true, showStatus: false });
+  expect(handlers.get("status")().settings.completionPopup).toBe(false);
+  expect((await action({ type: "configure", values: { completionPopup: "yes" } })).status).toBe(500);
   expect((await action({ type: "configure", values: { selectedKey: "unknown" } })).status).toBe(
     500,
   );
   expect((await action({ type: "hide" })).status).toBe(204);
   expect(settings.desktopVisible).toBe(false);
+
+  await cleanup.at(-1)();
+  const reactivated = await activate({
+    extensionDir: path.resolve("."),
+    dataDir: directory,
+    readSettings: async () => settings,
+    writeSettings: async (next) => { settings = next; return settings; },
+    activity: { read: async () => activity },
+    handle: (method, handler) => handlers.set(method, handler),
+  });
+  cleanup.push(reactivated);
+  expect(handlers.get("status")().sessionRead).toEqual([
+    ["task#1", { epoch: "actions", revision: 1 }],
+  ]);
 });
 
 it("adopts market data, retains license details and keeps the installed library available offline", async () => {

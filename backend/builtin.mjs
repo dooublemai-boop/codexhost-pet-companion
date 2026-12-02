@@ -8,7 +8,7 @@ export const isBuiltinPetKey = (key) => typeof key === "string" && key.startsWit
 
 const definitions = [
   {
-    file: "codexhost-otter.svg",
+    file: "codexhost-otter-3d.png",
     metadata: {
       key: DEFAULT_PET_KEY,
       id: "codexhost-otter",
@@ -17,7 +17,7 @@ const definitions = [
       sourceUrl: "https://github.com/BytePioneer-AI/codex-host",
       license: "LGPL-3.0-only",
       renderer: "otter",
-      mime: "image/svg+xml",
+      mime: "image/png",
     },
   },
   {

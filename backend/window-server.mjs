@@ -18,6 +18,7 @@ export async function createWindowServer({ extensionDir, state, sprite, harness,
     ["shared/result-events.mjs", "text/javascript; charset=utf-8"],
     ["shared/size-slider.mjs", "text/javascript; charset=utf-8"],
     ["shared/session-families.mjs", "text/javascript; charset=utf-8"],
+    ["shared/session-visibility.mjs", "text/javascript; charset=utf-8"],
   ]);
   const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Pet Companion</title><link rel="stylesheet" href="window/style.css"></head><body><main id="pet"></main><script type="module" src="window/index.mjs"></script></body></html>`;
   let origin;

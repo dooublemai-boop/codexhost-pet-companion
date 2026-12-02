@@ -13,7 +13,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const mountWindow = async (activity = {}) => {
+const mountWindow = async (activity = {}, sessionRead = [], settings = {}) => {
   vi.useFakeTimers();
   dom = new JSDOM("<main id='pet'></main>", { url: "http://127.0.0.1/window/" });
   dom.window.codexhostWindow = { clickThroughSupported: false };
@@ -21,6 +21,11 @@ const mountWindow = async (activity = {}) => {
   vi.stubGlobal("document", dom.window.document);
   vi.stubGlobal("navigator", dom.window.navigator);
   vi.stubGlobal("AbortController", dom.window.AbortController);
+  dom.window.matchMedia = (query) => ({
+    matches: false,
+    media: query,
+    addEventListener() {},
+  });
   vi.stubGlobal("ResizeObserver", class {
     observe() {}
     disconnect() {}
@@ -28,14 +33,35 @@ const mountWindow = async (activity = {}) => {
   openedActions = [];
   fixtureState = {
     selected: null,
-    settings: { size: 192, hoverExpand: true, showStatus: true, lockPosition: false },
+    settings: { size: 192, hoverExpand: true, completionPopup: true, showStatus: true, lockPosition: false, ...settings },
+    sessionRead,
     activity: { epoch: "hover-test", revision: 4, running: 1, waiting: 0, sessions: [], notifications: [], ...activity },
   };
   fetchMock = vi.fn(async (resource, options = {}) => {
     if (resource === "state") return Response.json(fixtureState);
     if (resource === "harness?id=codex") return Response.json({ id: "codex", name: "Codex" });
     if (resource === "action") {
-      openedActions.push(JSON.parse(options.body));
+      const input = JSON.parse(options.body);
+      openedActions.push(input);
+      if (input.type === "open" && input.threadId) {
+        const markers = new Map(fixtureState.sessionRead);
+        markers.delete(input.threadId);
+        const existing = markers.get(input.threadId);
+        const readThrough = input.readThrough;
+        if (readThrough?.epoch === fixtureState.activity.epoch) {
+          markers.set(input.threadId, {
+            epoch: readThrough.epoch,
+            revision: Math.max(
+              existing?.epoch === readThrough.epoch ? existing.revision : 0,
+              readThrough.revision,
+            ),
+          });
+        }
+        fixtureState.sessionRead = [...markers].slice(-256);
+        fixtureState.settings.sessionRead = fixtureState.sessionRead;
+      }
+      if (input.type === "configure")
+        fixtureState.settings = { ...fixtureState.settings, ...input.values };
       return new Response(null, { status: 204 });
     }
     throw new Error(`Unexpected window request: ${resource}`);
@@ -122,7 +148,7 @@ it("overlaps every dispatched Agent below its parent session, only when needed",
   expect(document.activeElement === lastAgent).toBe(true);
   lastAgent.click();
   await Promise.resolve();
-  expect(openedActions).toEqual([{ type: "open", threadId: "agent-4" }]);
+  expect(openedActions).toMatchObject([{ type: "open", threadId: "agent-4" }]);
 
   dispatch(firstAgent, "pointerdown", { pointerType: "mouse", button: 0 });
   expect(summary.querySelector("small").textContent).toBe(firstAgent.dataset.summary);
@@ -138,6 +164,253 @@ it("overlaps every dispatched Agent below its parent session, only when needed",
   expect(strip.hidden).toBe(true);
   expect(strip.dataset.count).toBe("0");
   expect(strip.childElementCount).toBe(0);
+});
+
+it("shows only active or unread parent families and marks opened threads independently", async () => {
+  const parent = {
+    threadId: "parent", title: "Finished parent", project: "demo", harness: { id: "codex", name: "Codex" },
+    state: "completed", updatedAt: 6,
+  };
+  const child = {
+    threadId: "child", parentThreadId: parent.threadId, title: "Finished child", project: "demo",
+    harness: { id: "codex", name: "Codex" }, state: "completed", updatedAt: 5,
+  };
+  const readParent = { ...parent, threadId: "read-parent", title: "Already read" };
+  const running = { ...parent, threadId: "running", title: "In progress", state: "running" };
+  const waitingParent = { ...parent, threadId: "waiting-parent", title: "Needs attention" };
+  const waitingChild = {
+    ...child, threadId: "waiting-child", parentThreadId: waitingParent.threadId, state: "waiting",
+  };
+  const companion = await mountWindow({
+    epoch: "hover-test",
+    revision: 4,
+    running: 1,
+    waiting: 1,
+    sessions: [parent, child, readParent, running, waitingParent, waitingChild],
+    notifications: [
+      { threadId: parent.threadId, key: "parent-alert", kind: "failed", revision: 1 },
+      { threadId: child.threadId, key: "child-alert", kind: "completed", revision: 2 },
+      { threadId: readParent.threadId, key: "read-alert", kind: "completed", revision: 3 },
+    ],
+  }, [[readParent.threadId, { epoch: "hover-test", revision: 3 }]]);
+
+  dispatch(companion, "pointerenter", { pointerType: "mouse" });
+  await advance(220);
+
+  const cards = [...document.querySelectorAll(".session-card")];
+  expect(cards.map((card) => card.querySelector(".session strong").textContent))
+    .toEqual(["Finished parent", "In progress", "Needs attention"]);
+  const parentCard = cards[0];
+  expect(parentCard.querySelector(".unread").textContent).toBe("2");
+
+  parentCard.querySelector(".session").click();
+  await advance(1500);
+  expect(fixtureState.sessionRead).toEqual([
+    [readParent.threadId, { epoch: "hover-test", revision: 3 }],
+    [parent.threadId, { epoch: "hover-test", revision: 1 }],
+  ]);
+  expect(parentCard.querySelector(".unread").textContent).toBe("1");
+  expect(parentCard.isConnected).toBe(true);
+
+  parentCard.querySelector(".agent-badge").click();
+  await advance(1500);
+  expect(openedActions.slice(-2)).toMatchObject([
+    { type: "open", threadId: parent.threadId, readThrough: { epoch: "hover-test", revision: 1 } },
+    { type: "open", threadId: child.threadId, readThrough: { epoch: "hover-test", revision: 2 } },
+  ]);
+  expect(document.querySelectorAll(".session-card")).toHaveLength(2);
+  expect(parentCard.isConnected).toBe(false);
+
+  fixtureState.activity.notifications.push({
+    threadId: parent.threadId, key: "later-parent-alert", kind: "failed", revision: 5,
+  });
+  fixtureState.activity.revision = 5;
+  await advance(1500);
+  expect(document.querySelectorAll(".session-card")).toHaveLength(3);
+  expect(document.querySelector(".session-card .session strong").textContent).toBe("Finished parent");
+
+  fixtureState.activity.sessions = [
+    { ...running, state: "completed" },
+    { ...waitingParent, state: "completed" },
+    { ...waitingChild, state: "completed" },
+  ];
+  fixtureState.activity.notifications = [];
+  fixtureState.activity.running = 0;
+  fixtureState.activity.waiting = 0;
+  fixtureState.activity.revision = 6;
+  await advance(1500);
+  expect(document.querySelectorAll(".session-card")).toHaveLength(0);
+  expect(document.querySelector(".empty").hidden).toBe(false);
+});
+
+it("shows an independent completion toast without expanding the task panel", async () => {
+  const parent = {
+    threadId: "completion-parent", title: "Finish the pet preview", project: "extensions",
+    harness: { id: "codex", name: "Codex" }, state: "running", updatedAt: 4,
+  };
+  const child = {
+    threadId: "completion-child", parentThreadId: parent.threadId, title: "Capture the preview",
+    project: "extensions", harness: { id: "codex", name: "Codex" }, state: "running", updatedAt: 3,
+  };
+  await mountWindow({ sessions: [parent, child] });
+  const panel = document.querySelector(".session-panel");
+  expect(panel.hidden).toBe(true);
+
+  fixtureState.activity = {
+    ...fixtureState.activity,
+    revision: 5,
+    running: 0,
+    sessions: [parent, { ...child, state: "completed", updatedAt: 5 }],
+    notifications: [{ threadId: child.threadId, key: "completion", kind: "completed", revision: 5 }],
+  };
+  await advance(1500);
+
+  const toast = document.querySelector(".completion-toast");
+  expect(panel.hidden).toBe(true);
+  expect(toast.hidden).toBe(false);
+  expect(toast.querySelectorAll(".completion-toast-card")).toHaveLength(1);
+  expect(toast.querySelector(".completion-toast-card").dataset.threadId).toBe(child.threadId);
+  expect(toast.querySelector(".completion-name").textContent).toBe(child.title);
+  expect(toast.querySelector(".completion-agent").textContent).toBe("Codex");
+  await advance(4800);
+  expect(toast.querySelector(".completion-toast-card").classList.contains("is-exiting")).toBe(true);
+  await advance(501);
+  expect(toast.hidden).toBe(true);
+});
+
+it("honors the completion popup preference and lets the user open or dismiss the toast", async () => {
+  const session = {
+    threadId: "completion-interaction", title: "Complete this task", project: "extensions",
+    harness: { id: "codex", name: "Codex" }, state: "running", updatedAt: 4,
+  };
+  await mountWindow({ sessions: [session] }, [], { completionPopup: false });
+  const panel = document.querySelector(".session-panel");
+  dispatch(document.querySelector(".pet-button"), "contextmenu");
+  expect(document.querySelector(".completion-popup").checked).toBe(false);
+
+  document.querySelector(".completion-popup").checked = true;
+  dispatch(document.querySelector(".completion-popup"), "change", { target: document.querySelector(".completion-popup") });
+  await Promise.resolve();
+  expect(openedActions.at(-1)).toMatchObject({ type: "configure", values: { completionPopup: true } });
+
+  document.querySelector(".back").click();
+  document.querySelector(".pet-button").click();
+  fixtureState.settings.completionPopup = true;
+  fixtureState.activity = {
+    ...fixtureState.activity,
+    revision: 5,
+    running: 0,
+    sessions: [{ ...session, state: "completed", updatedAt: 5 }],
+    notifications: [{ threadId: session.threadId, key: "completion", kind: "completed", revision: 5 }],
+  };
+  await advance(1500);
+  expect(panel.hidden).toBe(true);
+  const toast = document.querySelector(".completion-toast");
+  expect(toast.hidden).toBe(false);
+  expect(toast.querySelectorAll(".completion-toast-card")).toHaveLength(1);
+  document.querySelector(".completion-open").click();
+  await Promise.resolve();
+  expect(openedActions.at(-1)).toMatchObject({ type: "open", threadId: session.threadId });
+  await advance(501);
+  expect(toast.hidden).toBe(true);
+
+  fixtureState.activity.revision = 6;
+  fixtureState.activity.notifications.push({
+    threadId: session.threadId, key: "completion-again", kind: "completed", revision: 6,
+  });
+  await advance(1500);
+  expect(toast.hidden).toBe(false);
+  document.querySelector(".completion-dismiss").click();
+  await advance(481);
+  expect(toast.hidden).toBe(true);
+});
+
+it("stacks separate completion cards in arrival order and keeps each session clickable", async () => {
+  const first = {
+    threadId: "stack-completion-first", title: "First finished task", project: "extensions",
+    harness: { id: "codex", name: "Codex" }, state: "running", updatedAt: 4,
+  };
+  const second = {
+    threadId: "stack-completion-second", title: "Second finished task", project: "extensions",
+    harness: { id: "codex", name: "Codex" }, state: "running", updatedAt: 3,
+  };
+  await mountWindow({ sessions: [first, second] });
+  fixtureState.activity = {
+    ...fixtureState.activity,
+    revision: 6,
+    running: 0,
+    sessions: [
+      { ...first, state: "completed", updatedAt: 5 },
+      { ...second, state: "completed", updatedAt: 6 },
+    ],
+    notifications: [
+      { threadId: first.threadId, key: "first-completion", kind: "completed", revision: 5 },
+      { threadId: second.threadId, key: "second-completion", kind: "completed", revision: 6 },
+    ],
+  };
+  await advance(1500);
+
+  const cards = [...document.querySelectorAll(".completion-toast-card")];
+  expect(cards).toHaveLength(2);
+  expect(cards.map((card) => card.dataset.threadId))
+    .toEqual([second.threadId, first.threadId]);
+  expect(cards.map((card) => card.dataset.depth)).toEqual(["0", "1"]);
+  cards[1].querySelector(".completion-open").click();
+  await Promise.resolve();
+  expect(openedActions.at(-1)).toMatchObject({ type: "open", threadId: first.threadId });
+  await advance(261);
+  expect(document.querySelectorAll(".completion-toast-card")).toHaveLength(1);
+  expect(document.querySelector(".completion-toast").hidden).toBe(false);
+});
+
+it("limits overlapping completion notifications to the newest three cards", async () => {
+  const sessions = Array.from({ length: 4 }, (_, index) => ({
+    threadId: `stack-limit-${index + 1}`,
+    title: `Completed task ${index + 1}`,
+    project: "extensions",
+    harness: { id: "codex", name: "Codex" },
+    state: "completed",
+    updatedAt: index + 5,
+  }));
+  await mountWindow({ sessions });
+  fixtureState.activity = {
+    ...fixtureState.activity,
+    revision: 8,
+    running: 0,
+    sessions,
+    notifications: sessions.map((session, index) => ({
+      threadId: session.threadId,
+      key: `stack-completion-${index + 1}`,
+      kind: "completed",
+      revision: index + 5,
+    })),
+  };
+  await advance(1500);
+
+  const cards = [...document.querySelectorAll(".completion-toast-card")];
+  expect(cards).toHaveLength(3);
+  expect(cards.map((card) => card.dataset.threadId))
+    .toEqual(["stack-limit-4", "stack-limit-3", "stack-limit-2"]);
+  expect(cards.map((card) => card.dataset.depth)).toEqual(["0", "1", "2"]);
+});
+
+it("keeps the completion toast hidden when its popup preference is disabled", async () => {
+  const session = {
+    threadId: "completion-disabled", title: "Quiet completion", project: "extensions",
+    harness: { id: "codex", name: "Codex" }, state: "running", updatedAt: 4,
+  };
+  await mountWindow({ sessions: [session] }, [], { completionPopup: false });
+  fixtureState.activity = {
+    ...fixtureState.activity,
+    revision: 5,
+    running: 0,
+    sessions: [{ ...session, state: "completed", updatedAt: 5 }],
+    notifications: [{ threadId: session.threadId, key: "completion", kind: "completed", revision: 5 }],
+  };
+  await advance(1500);
+
+  expect(document.querySelector(".session-panel").hidden).toBe(true);
+  expect(document.querySelector(".completion-toast").hidden).toBe(true);
 });
 
 it("keeps stacked Agent badges individually interactive and brings the pointed badge forward", async () => {
@@ -181,7 +454,7 @@ it("keeps stacked Agent badges individually interactive and brings the pointed b
   badges.at(-1).focus();
   expect(summary.querySelector("small").textContent).toBe(badges.at(-1).dataset.summary);
   badges.at(-1).click();
-  expect(openedActions).toEqual([{ type: "open", threadId: badges.at(-1).dataset.threadId }]);
+  expect(openedActions).toMatchObject([{ type: "open", threadId: badges.at(-1).dataset.threadId }]);
 });
 
 it("collapses on pointer exit despite mouse-origin focus and handles re-entry", async () => {
@@ -265,6 +538,28 @@ it("supports keyboard focus and Escape without an automatic reopen", async () =>
   await Promise.resolve();
   await advance(281);
   expect(panel.hidden).toBe(true);
+});
+
+it("keeps the completion toast inside the viewport beside the pet", async () => {
+  const session = {
+    threadId: "toast-position", title: "Position the completion toast", project: "extensions",
+    harness: { id: "codex", name: "Codex" }, state: "running", updatedAt: 4,
+  };
+  await mountWindow({ sessions: [session] });
+  const toast = document.querySelector(".completion-toast");
+  const pet = document.querySelector(".pet-button");
+  pet.getBoundingClientRect = () => ({ left: 480, right: 640, top: 220, bottom: 410, width: 160, height: 190 });
+  toast.getBoundingClientRect = () => ({ left: 0, right: 286, top: 0, bottom: 82, width: 286, height: 82 });
+  fixtureState.activity = {
+    ...fixtureState.activity,
+    revision: 5,
+    sessions: [{ ...session, state: "completed", updatedAt: 5 }],
+    notifications: [{ threadId: session.threadId, key: "completed", kind: "completed", revision: 5 }],
+  };
+  await advance(1500);
+
+  expect(Number.parseFloat(toast.style.left)).toBeLessThan(480);
+  expect(Number.parseFloat(toast.style.top)).toBeLessThan(220);
 });
 
 it("collapses after the native window loses focus and clears timers on pagehide", async () => {

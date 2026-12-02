@@ -6,6 +6,7 @@ import { imageInfo } from "./archive.mjs";
 import { createWindowServer } from "./window-server.mjs";
 import { createSizePreview } from "./size-preview.mjs";
 import { DEFAULT_PET_KEY, isBuiltinPetKey } from "./builtin.mjs";
+import { parseSessionReadMarkers } from "../shared/session-visibility.mjs";
 
 const EMPTY_ACTIVITY = {
   epoch: "",
@@ -20,6 +21,7 @@ const defaults = {
   desktopVisible: true,
   faviconNotifications: true,
   hoverExpand: true,
+  completionPopup: true,
   showStatus: true,
   lockPosition: false,
   size: 192,
@@ -60,6 +62,7 @@ export async function activate(ctx) {
     pets: library.list().map(describe),
     selected: describe(selected()),
     settings: { ...values, size: sizePreview?.state().size ?? values.size },
+    sessionRead: [...parseSessionReadMarkers(values.sessionRead)],
     sizeState: sizePreview?.state(),
     activity,
     job,
@@ -108,6 +111,7 @@ export async function activate(ctx) {
         "desktopVisible",
         "faviconNotifications",
         "hoverExpand",
+        "completionPopup",
         "showStatus",
         "lockPosition",
       ]) {
@@ -154,7 +158,7 @@ export async function activate(ctx) {
           typeof input.values !== "object" ||
           Array.isArray(input.values) ||
           Object.keys(input.values).some(
-            (key) => !["size", "hoverExpand", "showStatus", "lockPosition"].includes(key),
+            (key) => !["size", "hoverExpand", "completionPopup", "showStatus", "lockPosition"].includes(key),
           )
         )
           throw new Error("Invalid window preferences");
@@ -173,6 +177,33 @@ export async function activate(ctx) {
         await ctx.windows.showHost(
           input.threadId === undefined ? "/" : `/?session=${encodeURIComponent(input.threadId)}`,
         );
+        const readThrough = input.readThrough;
+        if (
+          input.threadId !== undefined &&
+          readThrough?.epoch === activity.epoch &&
+          Number.isSafeInteger(readThrough.revision) &&
+          readThrough.revision >= 0 &&
+          readThrough.revision <= activity.revision
+        ) {
+          await serialize(async () => {
+            if (activity.epoch !== readThrough.epoch) return;
+            const current = await ctx.readSettings();
+            const markers = parseSessionReadMarkers(current.sessionRead);
+            const existing = markers.get(input.threadId);
+            markers.delete(input.threadId);
+            markers.set(input.threadId, {
+              epoch: readThrough.epoch,
+              revision:
+                existing?.epoch === readThrough.epoch
+                  ? Math.max(existing.revision, readThrough.revision)
+                  : readThrough.revision,
+            });
+            values = await ctx.writeSettings({
+              ...current,
+              sessionRead: [...markers].slice(-256),
+            });
+          });
+        }
       } else throw new Error("Unknown window action");
     },
   });

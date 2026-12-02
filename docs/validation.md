@@ -1,6 +1,34 @@
 # 独立插件验收记录
 
-本轮验收日期：2026-11-30。插件版本：1.0.11，`manifestVersion: 2`，稳定 ID 为 `pet-companion`。
+本轮于 2026-12-02 验收插件 1.0.12，`manifestVersion: 2`，稳定 ID 为 `pet-companion`。
+
+## 1.0.12 水獭透明科技屏与工作循环
+
+- 2026-12-01 将内置水獭全部九种姿势中的绿色平板统一换成半透明青色科技屏。通过灵法库 `gpt-image-2` 编辑原图，并从独立工作姿势生成九帧点按、眨眼和轻摆尾巴循环。
+- 组装脚本 `scripts/assemble-otter.py` 清理透明背景杂点、整理边缘颜色和帧位置。正式 PNG 为 1254×2508，三列六行，单格 418×418，上半部为九种动作，下半部为九帧工作循环。图集 SHA-256 为 `22296821797220c2f3977cfb298dd760cea6efc9630f2878de918988f7a6e802`。
+- 工作循环每帧 140ms，闭眼帧每三个循环出现一次。待机增加短眨眼，减少动态效果时显示静止工作姿势。渲染器兼容原来的三列三行图集，并按实际显示状态重置计时。
+- 完整自动化测试为 14 个文件、92 项通过。在独立 Chromium 中经真实浮窗服务和 `createSprite` 入口加载，确认全部九个工作帧、循环、等待／完成／失败状态、悬停挥手、待机眨眼和减少动态效果均正常，页面无 JavaScript 异常。18 格的外缘各保留至少 8px 完全透明区域，透明像素 RGB 已清零。
+- 实际浮窗预览及结果保存在 `.work/otter-tech/working-preview.gif`、`.work/otter-tech/states-preview.png`、`.work/otter-tech/browser-validation.json` 和 `.work/otter-tech/qa/assembly.json`。原生 Desktop Shell 中的安装效果待用户验证。
+
+## 1.0.12 活跃会话筛选与独立已读进度
+
+- 独立完成通知按 Sonner 的多层 toast 交叠样式重调：简化成两行实卡片，依次显示任务名、完成状态与 Agent，约 6px 向右、12px 向上错位露出后层。卡片使用柔和的 `ease` 淡入和轻移，在偏好面板保留原有独立开关；减少动态效果时仍完整显示叠放卡片。
+- 在 Chromium 中触发三条真实完成事件，检查动态入场、三卡层叠坐标、前层和露出卡片按钮可交互、逐张打开及关闭、偏好持久化和页面无 JavaScript 异常。最新版预览位于 `.work/completion-preview-stack-v4.png`、`.work/completion-preview-stack-v4.gif` 和 `.work/completion-preview-stack-v4.webm`；三卡截图与点击测试图均由此脚本生成：`.work/preview-completion-stack.mjs`。
+- 完整 `npm test -- --reporter=dot`：14 个文件、89 项通过。浮窗、测试和预览脚本 `node --check` 通过，`git diff --check` 无空白错误。尚未在原生宿主桌面窗口中实机验收。
+- 在 Chromium 中检查独立通知小窗动效和新增偏好开关，并确认关闭后重载仍保持关闭。预览图与动图位于 `.work/completion-preview-v2.png`、`.work/completion-preferences-v2.png` 和 `.work/completion-preview-v2.gif`；预览页面无 JavaScript 错误。
+- 完整 `npm test -- --reporter=dot`：13 个文件、83 项通过。相关后端、浮窗、字符串与共享事件模块的 `node --check` 和 `git diff --check` 通过。
+- 水獭工作循环预览包 `dist/pet-companion-1.0.12-otter-tech-preview.zip` 已提供用户体验。2026-12-02 用户确认当前效果并要求提交和正式打包。
+
+- 浮窗只展示运行中或等待中的父会话，以及家族内仍有未读插件通知的父会话；已完成且已读的父卡片和对应子会话随之从列表中清除。
+- 从父卡片打开会话只清除该父 Thread 当前看到的通知进度；从子 Agent 图标打开只清除该子 Thread 的可见通知进度，其余家族未读通知保留。新通知超过该线程打开时见到的修订号后会再次显示；Host epoch 切换后，旧 epoch 的通知按照新的一轮进度重新计算。
+- 每线程的已读进度保存在插件共享设置中，最多保留 256 条。它只表示用户从宠物浮窗进入的本地已读进度，不会写入或伪装 Host 的原生 Desktop/Web 已读状态。
+- 已确认 Host `#1389` / `#1392` 只向 Desktop Renderer 暴露 `api.threads.watchUnread(...)`；共享 Host 后端的 `ctx.activity.read()` 没有原生已读字段或跨端订阅。本次另提交共享 API Feature Issue 请求相应能力，不修改 Host 源码或提交 Host PR。
+- 针对相关后端、活动摘要与浮窗交互运行测试：3 个文件，27 项通过；完整 `npm test -- --reporter=dot`：13 个文件、78 项通过。`node --check` 对浮窗、后端和新筛选模块通过；组装脚本 Python 语法检查通过，`git diff --check` 无空白错误。
+- 已提交 Host 跨端未读 API 建议：[Issue #1433](https://github.com/BytePioneer-AI/codex-host/issues/1433)，并在内容中与现有 Desktop-only #1389/#1392 区分。
+- 2026-12-02 正式交付 1.0.12 本地源代码提交、版本化安装包 `dist/pet-companion-1.0.12.zip`、通用安装包 `dist/pet-companion.zip` 及各自的 SHA-256 校验文件。两份 ZIP 内容一致。安装包经隔离扩展管理器导入、启用和停用验证，诊断为空。ZIP 内 48 个文件与源文件逐项比对一致，CRC 校验通过。
+- 桌面窗口及 Web 未读状态受 Host 共享 API 当前能力限制。Issue #1433 请求跨端未读 API，进度记录在该 Issue 中。
+
+本轮验收日期：2026-11-30。上一版插件为 1.0.11，`manifestVersion: 2`，稳定 ID 为 `pet-companion`。
 
 ## 1.0.11 女仆主展示与 README 精简
 
@@ -101,4 +129,4 @@ Wayland 的 360×420 紧凑布局在浏览器中使用 `clickThroughSupported: f
 
 ## 交付状态
 
-本地项目可生成并导入 ZIP。GitHub 独立仓库、Release 和市场收录尚未发布，原 PR #1312 也尚未回复或关闭。继续发布时按 [发布检查表](publishing.md) 操作；用户数据与原宿主源码保持不变。
+1.0.12 源代码已在本地仓库提交。正式安装包与 SHA-256 校验文件保存在 `dist/`，用户可直接导入 ZIP。对外发布流程见[发布检查表](publishing.md)。

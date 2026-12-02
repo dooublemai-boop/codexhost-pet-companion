@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { createResultEvents, mergeResults } from "../shared/result-events.mjs";
+import { createCompletionEvents, createResultEvents, mergeResults } from "../shared/result-events.mjs";
 
 const activity = (revision, notifications = [], epoch = "run-1") => ({
   epoch, revision, notifications,
@@ -55,4 +55,20 @@ it("ignores empty startup state, acknowledgements, stale polls and unrelated act
   expect(events.read(source)).toEqual({ ...result("completed", 7), epoch: "run-1" });
   expect(source).toEqual(before);
   expect(events.read(activity(8))).toBeNull();
+});
+
+it("reads all newly completed threads once and ignores existing results and failures", () => {
+  const events = createCompletionEvents();
+  expect(events.read(activity(4, [result("completed", 4)])).length).toBe(0);
+  expect(events.read(activity(8, [
+    { ...result("completed", 6), threadId: "first" },
+    { ...result("failed", 7), threadId: "failure" },
+    { ...result("completed", 8), threadId: "second" },
+    { ...result("completed", 3), threadId: "stale" },
+  ]))).toMatchObject([
+    { kind: "completed", revision: 6, threadId: "first", epoch: "run-1" },
+    { kind: "completed", revision: 8, threadId: "second", epoch: "run-1" },
+  ]);
+  expect(events.read(activity(8, [result("completed", 8)]))).toEqual([]);
+  expect(events.read(activity(9, [result("completed", 9)], "run-2"))).toEqual([]);
 });
