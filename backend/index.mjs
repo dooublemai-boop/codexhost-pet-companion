@@ -173,10 +173,14 @@ export async function activate(ctx) {
           !(activity.sessions ?? []).some((item) => item.threadId === input.threadId)
         )
           throw new Error("This session is no longer in the task summary");
-        if (!ctx.windows?.showHost) throw new Error("Update CodexHost to open its main window");
-        await ctx.windows.showHost(
-          input.threadId === undefined ? "/" : `/?session=${encodeURIComponent(input.threadId)}`,
-        );
+        if (input.threadId !== undefined && ctx.windows.openSession) {
+          await ctx.windows.openSession(input.threadId);
+        } else {
+          if (!ctx.windows?.showHost) throw new Error("Update CodexHost to open its main window");
+          await ctx.windows.showHost(
+            input.threadId === undefined ? "/" : `/?session=${encodeURIComponent(input.threadId)}`,
+          );
+        }
         const readThrough = input.readThrough;
         if (
           input.threadId !== undefined &&

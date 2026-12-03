@@ -21,7 +21,7 @@ root.innerHTML = `<div class="companion">
     <p class="feedback" role="status" hidden></p>
   </section>
   <div class="pet-stage"><button class="pet-button" aria-controls="overview" aria-expanded="false"><canvas aria-hidden="true"></canvas></button>
-  <button class="status" aria-controls="overview" aria-expanded="false"><strong></strong><span></span></button></div>
+  <div class="status" role="status" aria-live="polite"><strong></strong><span></span></div></div>
 </div>
 <aside class="completion-toast" aria-label="Completed tasks" aria-live="polite" hidden><div class="completion-toast-stack"></div></aside>
 <template id="completion-toast-template"><article class="completion-toast-card"><button class="completion-open" type="button"><span class="completion-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><path d="m5 12.5 4.5 4.5L19 7.5" pathLength="1" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span class="completion-copy"><strong class="completion-name"></strong><small class="completion-context"><span data-label="taskComplete"></span><span class="completion-agent"></span></small></span></button><button class="completion-dismiss" type="button" aria-label="Dismiss">×</button></article></template>
@@ -31,6 +31,7 @@ for (const node of root.querySelectorAll("[data-label]"))
   node.textContent = message(node.dataset.label);
 query(".session-list").setAttribute("aria-label", message("sessions"));
 query(".hide").title = message("hideHint");
+query(".status").setAttribute("aria-label", translate("zh-CN", "statusBubble"));
 for (const node of query("#completion-toast-template").content.querySelectorAll("[data-label]"))
   node.textContent = message(node.dataset.label);
 query("#completion-toast-template").content
@@ -156,7 +157,7 @@ const updateAgentSummary = () => {
 };
 const updateHitRegions = () => {
   if (!clickThroughSupported) return;
-  const regions = [...root.querySelectorAll(".pet-button, .status, .window-preferences, .feedback")]
+  const regions = [...root.querySelectorAll(".pet-button, .window-preferences, .feedback")]
     .map((node) => node.getBoundingClientRect())
     .filter((rect) => rect.width > 0 && rect.height > 0)
     .map(({ x, y, width, height }) => ({ x: Math.max(0, x), y: Math.max(0, y), width, height }));
@@ -206,13 +207,16 @@ const positionCompletionToast = () => {
   const pet = query(".pet-button").getBoundingClientRect();
   const toastBounds = toast.getBoundingClientRect();
   if (!pet.width || !toastBounds.width) return;
-  const gap = 14;
-  const left = pet.left - toastBounds.width - gap >= 12
-    ? pet.left - toastBounds.width - gap
-    : Math.max(12, (window.innerWidth - toastBounds.width) / 2);
-  const highestCardOffset = Math.max(0, query(".completion-toast-stack").childElementCount - 1) * 12;
-  const topClearance = 12 + highestCardOffset;
-  const top = Math.max(topClearance, Math.min(pet.top - toastBounds.height - gap, window.innerHeight - toastBounds.height - 12));
+  const centeredLeft = pet.left + (pet.width - toastBounds.width) / 2;
+  const stackedRightOffset = Math.min(
+    Math.max(0, query(".completion-toast-stack").childElementCount - 1), 2,
+  ) * 5;
+  const rightLimit = Math.max(12, window.innerWidth - toastBounds.width - 12 - stackedRightOffset);
+  const left = Math.max(12, Math.min(centeredLeft, rightLimit));
+  const top = Math.max(12, Math.min(
+    pet.bottom + 22,
+    window.innerHeight - toastBounds.height - 12,
+  ));
   toast.style.left = `${left}px`;
   toast.style.top = `${top}px`;
 };
@@ -264,8 +268,8 @@ const updateCompletionToastDepths = () => {
     card.dataset.depth = String(index);
     if (card.classList.contains("is-entering")) card.style.zIndex = "5";
     else card.style.removeProperty("z-index");
-    card.style.setProperty("--completion-shift", `${Math.min(index, 2) * 6}px`);
-    card.style.setProperty("--completion-offset", `${-12 * index}px`);
+    card.style.setProperty("--completion-shift", `${Math.min(index, 2) * 5}px`);
+    card.style.setProperty("--completion-offset", `${-8 * index}px`);
     card.style.setProperty("--completion-arrival-delay", `${Math.min(index * 80, 160)}ms`);
   });
   query(".completion-toast").setAttribute("aria-label", message("completedTaskCount", { count: cards.length }));
@@ -377,6 +381,11 @@ const close = () => {
 };
 on(".companion", "pointerenter", (event) => {
   if (event.pointerType !== "mouse") return;
+  if (event.target.closest(".status")) {
+    clearTimeout(hoverTimer);
+    hoverTimer = undefined;
+    return;
+  }
   pointerInside = true;
   cancelCollapse();
   if (suppressed || snapshot?.settings.hoverExpand === false) return;
@@ -402,7 +411,7 @@ const pointerInput = (event) => {
   keyboardNavigation = false;
   keyboardFocus = false;
   focusedAgent = undefined;
-  pointerInside = query(".companion").contains(event.target);
+  pointerInside = query(".companion").contains(event.target) && !event.target.closest?.(".status");
   const pointerBadge = event.pointerType === "mouse" ? event.target.closest?.(".agent-badge") : null;
   if (hoveredAgent && hoveredAgent !== pointerBadge) {
     hoveredAgent = undefined;
@@ -461,7 +470,6 @@ on(".back", "click", () => {
   preferences(false);
   query(".pet-button").focus({ preventScroll: true });
 });
-on(".status", "click", toggle);
 on(".pet-button", "contextmenu", (event) => {
   event.preventDefault();
   suppressed = false;
@@ -789,10 +797,20 @@ const refresh = () =>
         "aria-label",
         message(state.settings.lockPosition ? "lockedPet" : "pet"),
       );
-      query(".status strong").textContent = message(status);
-      query(".status span").textContent = message("summary", state.activity);
+      const isWorking = status === "working";
+      const statusTitle = translate("zh-CN", isWorking ? "working" : status);
+      const { running, waiting } = state.activity;
+      const statusSummary = isWorking
+        ? `${running} 个任务运行中`
+        : translate("zh-CN", "summary", { running, waiting });
+      if (query(".status strong").textContent !== statusTitle)
+        query(".status strong").textContent = statusTitle;
+      if (query(".status span").textContent !== statusSummary)
+        query(".status span").textContent = statusSummary;
       query(".status").dataset.state = status;
+      query(".status").dataset.running = String(isWorking);
       query(".status").hidden = state.settings.showStatus === false;
+      query(".pet-stage").dataset.status = String(state.settings.showStatus !== false);
       query(".hover-expand").checked = state.settings.hoverExpand !== false;
       query(".completion-popup").checked = state.settings.completionPopup !== false;
       query(".show-status").checked = state.settings.showStatus !== false;

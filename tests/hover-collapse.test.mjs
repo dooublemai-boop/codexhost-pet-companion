@@ -85,6 +85,24 @@ const advance = async (milliseconds) => {
   await Promise.resolve();
 };
 
+it("shows the session title supplied by Host when the floating card opens", async () => {
+  const session = {
+    threadId: "preview-title",
+    title: "从会话预览恢复的名称",
+    project: "demo",
+    harness: { id: "codex", name: "Codex" },
+    state: "running",
+    updatedAt: 1,
+  };
+  const companion = await mountWindow({ sessions: [session] });
+  dispatch(companion, "pointerenter", { pointerType: "mouse" });
+  await advance(220);
+
+  expect(
+    document.querySelector(".session .session-copy strong").textContent,
+  ).toBe(session.title);
+});
+
 it("overlaps every dispatched Agent below its parent session, only when needed", async () => {
   const parent = {
     threadId: "parent", title: "Parent task", project: "demo", harness: { id: "codex", name: "Codex" },
@@ -540,7 +558,7 @@ it("supports keyboard focus and Escape without an automatic reopen", async () =>
   expect(panel.hidden).toBe(true);
 });
 
-it("keeps the completion toast inside the viewport beside the pet", async () => {
+it("keeps the completion toast below the pet with comfortable spacing", async () => {
   const session = {
     threadId: "toast-position", title: "Position the completion toast", project: "extensions",
     harness: { id: "codex", name: "Codex" }, state: "running", updatedAt: 4,
@@ -549,7 +567,7 @@ it("keeps the completion toast inside the viewport beside the pet", async () => 
   const toast = document.querySelector(".completion-toast");
   const pet = document.querySelector(".pet-button");
   pet.getBoundingClientRect = () => ({ left: 480, right: 640, top: 220, bottom: 410, width: 160, height: 190 });
-  toast.getBoundingClientRect = () => ({ left: 0, right: 286, top: 0, bottom: 82, width: 286, height: 82 });
+  toast.getBoundingClientRect = () => ({ left: 0, right: 196, top: 0, bottom: 70, width: 196, height: 70 });
   fixtureState.activity = {
     ...fixtureState.activity,
     revision: 5,
@@ -558,8 +576,71 @@ it("keeps the completion toast inside the viewport beside the pet", async () => 
   };
   await advance(1500);
 
-  expect(Number.parseFloat(toast.style.left)).toBeLessThan(480);
-  expect(Number.parseFloat(toast.style.top)).toBeLessThan(220);
+  expect(Number.parseFloat(toast.style.left)).toBe(462);
+  expect(Number.parseFloat(toast.style.top)).toBe(432);
+});
+
+it("shows a passive Chinese working bubble with a live running count", async () => {
+  const session = {
+    threadId: "working-bubble", title: "Active preview task", project: "extensions",
+    harness: { id: "codex", name: "Codex" }, state: "running", updatedAt: 4,
+  };
+  await mountWindow({ running: 2, waiting: 1, sessions: [session] });
+
+  const status = document.querySelector(".status");
+  expect(status.tagName).toBe("DIV");
+  expect(status.getAttribute("role")).toBe("status");
+  expect(status.getAttribute("aria-live")).toBe("polite");
+  expect(status.dataset.state).toBe("waiting");
+  expect(status.querySelector("strong").textContent).toBe("需要你来看看");
+  expect(status.dataset.running).toBe("false");
+  expect(status.querySelector("span").textContent).toBe("2 个任务运行中 · 1 个待处理");
+
+  dispatch(document.querySelector(".companion"), "pointerenter", { pointerType: "mouse" });
+  dispatch(status, "pointerenter", { pointerType: "mouse" });
+  await advance(260);
+  expect(document.querySelector(".session-panel").hidden).toBe(true);
+  status.click();
+  await advance(50);
+  expect(document.querySelector(".session-panel").hidden).toBe(true);
+  expect(openedActions).toEqual([]);
+
+  fixtureState.activity.running = 1;
+  await advance(1500);
+  expect(status.querySelector("span").textContent).toBe("1 个任务运行中 · 1 个待处理");
+  fixtureState.activity.waiting = 0;
+  await advance(1500);
+  expect(status.dataset.state).toBe("working");
+  expect(status.querySelector("strong").textContent).toBe("正在努力");
+  expect(status.dataset.running).toBe("true");
+  expect(status.querySelector("span").textContent).toBe("1 个任务运行中");
+});
+
+it("positions stacked completion notifications below the pet", async () => {
+  const sessions = Array.from({ length: 2 }, (_, index) => ({
+    threadId: `below-pet-${index + 1}`, title: `Completed task ${index + 1}`, project: "extensions",
+    harness: { id: "codex", name: "Codex" }, state: "running", updatedAt: index + 4,
+  }));
+  await mountWindow({ sessions });
+  const pet = document.querySelector(".pet-button");
+  pet.getBoundingClientRect = () => ({ left: 480, right: 640, top: 180, bottom: 360, width: 160, height: 180 });
+  const toast = document.querySelector(".completion-toast");
+  toast.getBoundingClientRect = () => ({ left: 0, right: 196, top: 0, bottom: 70, width: 196, height: 70 });
+
+  fixtureState.activity = {
+    ...fixtureState.activity,
+    revision: 6,
+    running: 0,
+    sessions: sessions.map((session) => ({ ...session, state: "completed", updatedAt: 6 })),
+    notifications: sessions.map((session, index) => ({
+      threadId: session.threadId, key: `below-pet-${index + 1}`, kind: "completed", revision: 5 + index,
+    })),
+  };
+  await advance(1500);
+
+  expect(Number.parseFloat(toast.style.left)).toBe(462);
+  expect(Number.parseFloat(toast.style.top)).toBe(382);
+  expect(toast.querySelectorAll(".completion-toast-card")).toHaveLength(2);
 });
 
 it("collapses after the native window loses focus and clears timers on pagehide", async () => {

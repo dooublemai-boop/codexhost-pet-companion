@@ -194,6 +194,7 @@ it("routes native actions through current sessions and acknowledges only the dis
   let settings = {};
   let windowUrl;
   let opened;
+  let openedSession;
   let activity = {
     epoch: "actions",
     revision: 1,
@@ -237,6 +238,9 @@ it("routes native actions through current sessions and acknowledges only the dis
         showHost: async (route) => {
           opened = route;
         },
+        openSession: async (threadId) => {
+          openedSession = threadId;
+        },
       },
       handle: (method, handler) => handlers.set(method, handler),
     }),
@@ -259,7 +263,8 @@ it("routes native actions through current sessions and acknowledges only the dis
     threadId: "task#1",
     readThrough: { epoch: "actions", revision: 1 },
   })).status).toBe(204);
-  expect(opened).toBe("/?session=task%231");
+  expect(openedSession).toBe("task#1");
+  expect(opened).toBeUndefined();
   expect(handlers.get("status")().sessionRead).toEqual([
     ["task#1", { epoch: "actions", revision: 1 }],
   ]);

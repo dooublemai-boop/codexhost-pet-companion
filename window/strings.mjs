@@ -1,7 +1,8 @@
 const messages = {
   unknownAgent: ["Agent", "Agent"],
   sessions: ["Recent sessions", "最近会话"],
-  summary: ["{running} running · {waiting} waiting", "{running} 个运行中 · {waiting} 个待处理"],
+  summary: ["{running} running · {waiting} waiting", "{running} 个任务运行中 · {waiting} 个待处理"],
+  statusBubble: ["Companion status", "宠物状态"],
   delegatedAgents: ["{count} dispatched agents", "已派发的 {count} 个 Agent"],
   empty: ["All quiet for now", "现在很安静"],
   emptyHint: [

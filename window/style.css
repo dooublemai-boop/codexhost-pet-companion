@@ -59,8 +59,8 @@ body {
 .completion-toast {
   position: fixed;
   z-index: 20;
-  width: min(344px, calc(100vw - 32px));
-  min-height: 86px;
+  width: min(216px, calc(100vw - 32px));
+  min-height: 70px;
   overflow: visible;
   color: var(--text);
   opacity: 0;
@@ -71,15 +71,15 @@ body {
 .completion-toast-stack {
   position: relative;
   width: 100%;
-  min-height: 86px;
+  min-height: 70px;
 }
 .completion-toast-card {
   position: absolute;
   display: flex;
-  inset: auto 0 20px;
+  inset: auto 0 10px;
   z-index: 1;
-  height: 66px;
-  min-height: 66px;
+  height: 54px;
+  min-height: 54px;
   opacity: 0.5;
   transform: translate(var(--completion-shift, 0px), var(--completion-offset, 0px));
   transform-origin: center bottom;
@@ -101,13 +101,13 @@ body {
 .completion-toast-card[data-depth="1"] {
   z-index: 2;
   opacity: 0.82;
-  transform: translate(var(--completion-shift, 6px), var(--completion-offset, -12px));
+  transform: translate(var(--completion-shift, 5px), var(--completion-offset, -8px));
   pointer-events: auto;
 }
 .completion-toast-card[data-depth="2"] {
   z-index: 1;
   opacity: 0.64;
-  transform: translate(var(--completion-shift, 12px), var(--completion-offset, -24px));
+  transform: translate(var(--completion-shift, 10px), var(--completion-offset, -16px));
   pointer-events: auto;
 }
 .completion-toast-card[data-depth="1"]:is(:hover, :focus-within),
@@ -158,12 +158,12 @@ body {
   position: relative;
   z-index: 2;
   min-width: 0;
-  min-height: 66px;
+  min-height: 54px;
   align-items: center;
-  gap: 12px;
-  padding: 9px 38px 9px 14px;
+  gap: 9px;
+  padding: 7px 34px 7px 10px;
   border: 1px solid rgba(255, 255, 255, 0.18);
-  border-radius: 18px;
+  border-radius: 15px;
   background:
     linear-gradient(180deg, rgba(255, 255, 255, 0.15), rgba(255, 255, 255, 0.06)),
     color-mix(in srgb, var(--panel) 94%, #273649);
@@ -181,9 +181,9 @@ body {
 }
 .completion-mark {
   display: grid;
-  flex: 0 0 29px;
-  width: 29px;
-  height: 29px;
+  flex: 0 0 25px;
+  width: 25px;
+  height: 25px;
   place-items: center;
   border: 1px solid rgba(155, 227, 189, 0.4);
   border-radius: 50%;
@@ -261,10 +261,14 @@ body {
   justify-content: center;
 }
 .pet-stage {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
+  padding-bottom: 74px;
+}
+.pet-stage[data-status="false"] {
+  padding-bottom: 0;
 }
 button,
 input {
@@ -312,11 +316,17 @@ canvas {
 }
 .status {
   --state-color: var(--muted);
-  min-width: 168px;
-  max-width: 260px;
+  position: absolute;
+  z-index: 2;
+  top: 0;
+  right: 0;
+  display: grid;
+  gap: 1px;
+  min-width: 100px;
+  max-width: min(220px, calc(100vw - 24px));
   border: 1px solid var(--glass-border);
-  padding: 8px 14px;
-  border-radius: 22px;
+  padding: 6px 9px;
+  border-radius: 13px;
   background:
     linear-gradient(155deg, rgba(255, 255, 255, 0.11), rgba(255, 255, 255, 0.035) 72%),
     var(--panel);
@@ -325,48 +335,79 @@ canvas {
   backdrop-filter: none;
   box-shadow: none;
   text-align: left;
-  transition:
-    background-color var(--motion),
-    border-color var(--motion),
-    box-shadow var(--motion),
-    transform var(--motion);
+  transform: translateY(calc(-100% - 12px));
+  pointer-events: none;
+  animation: status-arrive 360ms ease both;
 }
-.status:hover {
-  background:
-    linear-gradient(155deg, rgba(255, 255, 255, 0.15), rgba(255, 255, 255, 0.05) 72%),
-    var(--panel);
-  border-color: var(--glass-border-raised);
-  box-shadow: none;
-  transform: translateY(-2px);
+.status::after {
+  content: "";
+  position: absolute;
+  bottom: -3px;
+  left: 13px;
+  width: 7px;
+  height: 7px;
+  border-right: 1px solid var(--glass-border);
+  border-bottom: 1px solid var(--glass-border);
+  background: color-mix(in srgb, var(--panel) 94%, #273649);
+  transform: rotate(45deg);
 }
 .status strong {
   display: flex;
   align-items: center;
-  gap: 7px;
-  font-weight: 600;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.015em;
 }
 .status strong::before {
   content: "";
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
   border-radius: 50%;
   background: var(--state-color);
+  box-shadow: 0 0 0 0 color-mix(in srgb, var(--state-color) 55%, transparent);
 }
 .status span {
   display: block;
   font-size: 10px;
   color: var(--muted);
-  margin: 2px 0 0 13px;
+  margin-left: 11px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 .status[data-state="working"],
 .status[data-state="success"] {
   --state-color: var(--moonlight);
+}
+.status[data-running="true"] strong::before {
+  animation: status-breathe 2.2s ease-in-out infinite;
 }
 .status[data-state="waiting"] {
   --state-color: var(--warn);
 }
 .status[data-state="error"] {
   --state-color: var(--error);
+}
+@keyframes status-breathe {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--state-color) 45%, transparent);
+    opacity: 0.76;
+  }
+  50% {
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--state-color) 0%, transparent);
+    opacity: 1;
+  }
+}
+@keyframes status-arrive {
+  from {
+    opacity: 0;
+    transform: translateY(calc(-100% - 16px));
+  }
+  to {
+    opacity: 1;
+    transform: translateY(calc(-100% - 12px));
+  }
 }
 .session-panel {
   display: flex;
@@ -857,6 +898,9 @@ input[type="checkbox"]:checked::before {
   margin: 5px 0 0;
 }
 @media (prefers-reduced-motion: reduce) {
+  .status {
+    animation: none;
+  }
   * {
     transition: none !important;
     animation: none !important;
@@ -877,11 +921,11 @@ input[type="checkbox"]:checked::before {
   }
   .completion-toast-card[data-depth="1"]:not([data-immediate="true"]) {
     opacity: 0.9;
-    transform: translate(var(--completion-shift, 6px), var(--completion-offset, -12px));
+    transform: translate(var(--completion-shift, 5px), var(--completion-offset, -8px));
   }
   .completion-toast-card[data-depth="2"]:not([data-immediate="true"]) {
     opacity: 0.8;
-    transform: translate(var(--completion-shift, 12px), var(--completion-offset, -24px));
+    transform: translate(var(--completion-shift, 10px), var(--completion-offset, -16px));
   }
 }
 
