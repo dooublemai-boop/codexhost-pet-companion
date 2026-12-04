@@ -35,6 +35,7 @@ const mountWindow = async (activity = {}, sessionRead = [], settings = {}) => {
     selected: null,
     settings: { size: 192, hoverExpand: true, completionPopup: true, showStatus: true, lockPosition: false, ...settings },
     sessionRead,
+    desktopUnread: [],
     activity: { epoch: "hover-test", revision: 4, running: 1, waiting: 0, sessions: [], notifications: [], ...activity },
   };
   fetchMock = vi.fn(async (resource, options = {}) => {
@@ -103,85 +104,92 @@ it("shows the session title supplied by Host when the floating card opens", asyn
   ).toBe(session.title);
 });
 
-it("overlaps every dispatched Agent below its parent session, only when needed", async () => {
-  const parent = {
-    threadId: "parent", title: "Parent task", project: "demo", harness: { id: "codex", name: "Codex" },
-    state: "running", updatedAt: 5,
-  };
-  const otherParent = { ...parent, threadId: "other-parent", title: "Independent task" };
-  const sessions = [parent, otherParent];
-  const agents = Array.from({ length: 4 }, (_, index) => ({
-    threadId: `agent-${index + 1}`, parentThreadId: parent.threadId, title: `Child task ${index + 1}`,
-    project: "demo", harness: { id: "codex", name: "Codex" }, state: "running", updatedAt: 4 - index,
+it("uses the last component of absolute path titles and keeps the original accessible", async () => {
+  const titles = [String.raw`F:\2026_Year\Nov\SZ-2610-03-面巾置物`, "/Users/demo/project/", String.raw`\\host\share\Design`, "Review drafts / visual QA"];
+  await mountWindow({ sessions: titles.map((title, index) => ({
+    title, threadId: String(index), project: "demo", harness: { id: "codex", name: "Codex" },
+    state: "running", updatedAt: titles.length - index,
+  })) });
+  const buttons = [...document.querySelectorAll(".session")];
+  expect(buttons.map((button) => button.querySelector("strong").textContent))
+    .toEqual(["SZ-2610-03-面巾置物", "project", "Design", titles[3]]);
+  buttons.forEach((button, index) => {
+    expect(button.title).toContain(titles[index]);
+    expect(button.getAttribute("aria-label")).toContain(titles[index]);
+  });
+});
+
+it("keeps each parent's subagents in its own drawer across polling and opens the exact child", async () => {
+  const parent = { threadId: "parent", title: "Parent task", project: "demo", state: "running", harness: { id: "codex", name: "Codex" } };
+  const other = { ...parent, threadId: "other", title: "Other parent" };
+  const children = Array.from({ length: 5 }, (_, index) => ({
+    ...parent, parentThreadId: index === 4 ? other.threadId : parent.threadId,
+    threadId: `child-${index}`, title: `/Users/demo/child-${index}`,
+    state: index === 1 ? "waiting" : "running",
   }));
-  const companion = await mountWindow({ sessions });
+  const companion = await mountWindow({ sessions: [parent, other, ...children] });
   dispatch(companion, "pointerenter", { pointerType: "mouse" });
-  await advance(220);
-
-  expect(document.querySelectorAll(".session-card")).toHaveLength(2);
-  const [parentCard, otherCard] = document.querySelectorAll(".session-card");
-  const parentButton = parentCard.querySelector(".session");
-  const strip = parentCard.querySelector(".agent-strip");
-  const summary = document.querySelector(".agent-summary");
-  expect(strip.hidden).toBe(true);
-  expect(strip.childElementCount).toBe(0);
-  expect(parentButton.querySelector("strong").textContent).toBe("Parent task");
-
-  sessions.splice(0, sessions.length, parent, ...agents, otherParent);
-  sessions.push(...agents);
-  fixtureState.activity.sessions = [parent, ...agents, otherParent];
-  fixtureState.activity.revision += 1;
-  await advance(1500);
-  expect(document.querySelectorAll(".session-card")).toHaveLength(2);
-  expect(otherCard.querySelector(".agent-strip").hidden).toBe(true);
-  expect(parentButton.nextElementSibling === strip).toBe(true);
-  expect(strip.hidden).toBe(false);
-  expect(summary.hidden).toBe(true);
-  const badges = [...strip.children];
-  expect(badges).toHaveLength(agents.length);
-  expect(badges.every((badge) => badge.matches("button.agent-badge"))).toBe(true);
-  expect(strip.dataset.count).toBe(String(agents.length));
-  expect(badges.map((badge) => badge.dataset.summary))
-    .toEqual(agents.map((agent) => `${agent.title} · Running`));
-
-  const lastAgent = badges.at(-1);
-  const firstAgent = badges[0];
-  parentCard.getBoundingClientRect = () => ({ left: 32, top: 96, right: 340, bottom: 220, width: 308, height: 124 });
-  document.querySelector(".session-list").getBoundingClientRect = () => ({ left: 30, top: 80, right: 342, bottom: 400, width: 312, height: 320 });
-  summary.getBoundingClientRect = () => ({ left: 40, top: 44, right: 218, bottom: 76, width: 178, height: 32 });
-  firstAgent.getBoundingClientRect = () => ({ left: 40, top: 120, right: 68, bottom: 148, width: 28, height: 28 });
-  lastAgent.getBoundingClientRect = () => ({ left: 300, top: 160, right: 328, bottom: 188, width: 28, height: 28 });
-  fixtureState.activity.sessions = [parent, ...agents, otherParent];
-  fixtureState.activity.revision += 1;
-  await advance(1500);
-  for (const [index, badge] of badges.entries())
-    badge.getBoundingClientRect = () => ({ left: 40 + 17 * index, top: 120, right: 68 + 17 * index, bottom: 148, width: 28, height: 28 });
-  dispatch(firstAgent, "pointerenter", { pointerType: "mouse" });
-  expect(summary.querySelector("small").textContent).toBe(firstAgent.dataset.summary);
+  await advance(120);
+  const [hero, secondary] = document.querySelectorAll(".session-card");
+  const rail = hero.querySelector(".subagents-rail");
+  const drawer = hero.querySelector(".subagents-drawer");
+  const otherRail = secondary.querySelector(".subagents-rail");
+  expect(hero.dataset.tier).toBe("hero");
+  expect(secondary.dataset.tier).toBe("secondary");
+  expect(rail.getAttribute("aria-controls")).toBe(drawer.id);
+  expect(rail.querySelectorAll(".mini-icons .harness-icon")).toHaveLength(4);
+  expect(rail.querySelector(".subagents-state").textContent).toBe("1 waiting");
+  expect(drawer.hasAttribute("inert")).toBe(true);
+  rail.click();
+  expect(drawer.dataset.open).toBe("true");
+  expect(otherRail.getAttribute("aria-expanded")).toBe("false");
+  const child = drawer.querySelector('[data-thread-id="child-1"]');
+  expect(child.querySelector(".subagent-title").textContent).toBe("child-1");
+  expect(child.title).toBe(children[1].title);
   dispatch(document, "keydown", { key: "Tab" });
-  lastAgent.focus();
-  expect(summary.hidden).toBe(false);
-  expect(summary.querySelector("small").textContent).toBe(lastAgent.dataset.summary);
+  child.focus();
+  fixtureState.activity.revision++;
   await advance(1500);
-  expect(document.activeElement === lastAgent).toBe(true);
-  lastAgent.click();
-  await Promise.resolve();
-  expect(openedActions).toMatchObject([{ type: "open", threadId: "agent-4" }]);
+  expect(rail.getAttribute("aria-expanded")).toBe("true");
+  expect(document.activeElement).toBe(child);
+  child.click();
+  expect(openedActions.at(-1)).toMatchObject({ type: "open", threadId: "child-1" });
+  rail.click();
+  expect(drawer.hasAttribute("inert")).toBe(true);
+});
 
-  dispatch(firstAgent, "pointerdown", { pointerType: "mouse", button: 0 });
-  expect(summary.querySelector("small").textContent).toBe(firstAgent.dataset.summary);
-  expect(document.activeElement === firstAgent).toBe(false);
-  lastAgent.blur();
-  dispatch(firstAgent, "pointerleave");
-  expect(summary.hidden).toBe(true);
+it("sorts urgent tasks ahead of running tasks and displays active orphans only as secondary rows", async () => {
+  const task = (threadId, state, parentThreadId) => ({ threadId, state, parentThreadId, title: threadId, project: "demo" });
+  const sessions = [task("running", "running"), task("waiting", "waiting"), task("failed", "failed"),
+    task("missing-running", "running", "missing"), task("missing-done", "completed", "missing"), task("done", "completed")];
+  await mountWindow({ sessions, notifications: [
+    { threadId: "missing-done", kind: "completed", revision: 2 }, { threadId: "done", kind: "completed", revision: 3 },
+  ] });
+  const cards = [...document.querySelectorAll(".session-card")];
+  expect(cards.map((card) => [card.dataset.threadId, card.dataset.tier])).toEqual([
+    ["waiting", "hero"], ["failed", "secondary"], ["running", "secondary"], ["missing-running", "secondary"],
+  ]);
+  expect(cards.at(-1).querySelector(".session-copy small").textContent).toContain("Sub-session");
+  expect(document.querySelector('[data-thread-id="missing-done"]')).toBeNull();
+  const dock = document.querySelector(".completed-toggle");
+  expect(dock.textContent).toContain("Completed · 1");
+  expect(dock.getAttribute("aria-expanded")).toBe("false");
+  dock.click();
+  expect(dock.getAttribute("aria-expanded")).toBe("true");
+  dock.click();
+  expect(document.querySelector(".completed-drawer").hasAttribute("inert")).toBe(true);
+  dock.click();
+  document.querySelector('.completed-entry[data-thread-id="done"] .session').click();
+  expect(openedActions.at(-1)).toMatchObject({ type: "open", threadId: "done", readThrough: { revision: 3 } });
+});
 
-  sessions.splice(1, agents.length);
-  fixtureState.activity.sessions = [parent, otherParent];
-  fixtureState.activity.revision += 1;
-  await advance(1500);
-  expect(strip.hidden).toBe(true);
-  expect(strip.dataset.count).toBe("0");
-  expect(strip.childElementCount).toBe(0);
+it("shows completed rows immediately when no active parent remains", async () => {
+  const finished = { threadId: "done", title: "Done", project: "demo", state: "completed" };
+  await mountWindow({ running: 0, sessions: [finished], notifications: [{ threadId: "done", kind: "completed", revision: 3 }] });
+  expect(document.querySelectorAll(".session-card")).toHaveLength(0);
+  expect(document.querySelector(".completed-toggle").getAttribute("aria-expanded")).toBe("true");
+  expect(document.querySelector(".completed-drawer").hasAttribute("inert")).toBe(false);
+  expect(document.querySelector(".completed-entry .session").textContent).toContain(finished.title);
 });
 
 it("shows only active or unread parent families and marks opened threads independently", async () => {
@@ -217,8 +225,9 @@ it("shows only active or unread parent families and marks opened threads indepen
 
   const cards = [...document.querySelectorAll(".session-card")];
   expect(cards.map((card) => card.querySelector(".session strong").textContent))
-    .toEqual(["Finished parent", "In progress", "Needs attention"]);
-  const parentCard = cards[0];
+    .toEqual(["Needs attention", "In progress"]);
+  const parentCard = document.querySelector('.completed-entry[data-thread-id="parent"]');
+  document.querySelector(".completed-toggle").click();
   expect(parentCard.querySelector(".unread").textContent).toBe("2");
 
   parentCard.querySelector(".session").click();
@@ -230,7 +239,8 @@ it("shows only active or unread parent families and marks opened threads indepen
   expect(parentCard.querySelector(".unread").textContent).toBe("1");
   expect(parentCard.isConnected).toBe(true);
 
-  parentCard.querySelector(".agent-badge").click();
+  parentCard.querySelector(".subagents-rail").click();
+  parentCard.querySelector(".subagent-row").click();
   await advance(1500);
   expect(openedActions.slice(-2)).toMatchObject([
     { type: "open", threadId: parent.threadId, readThrough: { epoch: "hover-test", revision: 1 } },
@@ -244,8 +254,8 @@ it("shows only active or unread parent families and marks opened threads indepen
   });
   fixtureState.activity.revision = 5;
   await advance(1500);
-  expect(document.querySelectorAll(".session-card")).toHaveLength(3);
-  expect(document.querySelector(".session-card .session strong").textContent).toBe("Finished parent");
+  expect(document.querySelectorAll(".session-card")).toHaveLength(2);
+  expect(document.querySelector(".completed-entry .session strong").textContent).toBe("Finished parent");
 
   fixtureState.activity.sessions = [
     { ...running, state: "completed" },
@@ -343,7 +353,7 @@ it("honors the completion popup preference and lets the user open or dismiss the
   expect(toast.hidden).toBe(true);
 });
 
-it("stacks separate completion cards in arrival order and keeps each session clickable", async () => {
+it("rotates front completion cards by click and wheel and promotes the next after opening", async () => {
   const first = {
     threadId: "stack-completion-first", title: "First finished task", project: "extensions",
     harness: { id: "codex", name: "Codex" }, state: "running", updatedAt: 4,
@@ -373,12 +383,24 @@ it("stacks separate completion cards in arrival order and keeps each session cli
   expect(cards.map((card) => card.dataset.threadId))
     .toEqual([second.threadId, first.threadId]);
   expect(cards.map((card) => card.dataset.depth)).toEqual(["0", "1"]);
+  const pager = document.querySelector(".completion-page");
+  expect(pager.textContent).toBe("1/2");
+  expect(cards[1].inert).toBe(true);
   cards[1].querySelector(".completion-open").click();
+  expect(openedActions).toHaveLength(0);
+  pager.click();
+  expect(pager.textContent).toBe("2/2");
+  expect(cards.map((card) => card.dataset.depth)).toEqual(["1", "0"]);
+  dispatch(pager, "wheel", { deltaY: -120 });
+  expect(pager.textContent).toBe("1/2");
+  cards[0].querySelector(".completion-open").click();
   await Promise.resolve();
-  expect(openedActions.at(-1)).toMatchObject({ type: "open", threadId: first.threadId });
-  await advance(261);
+  expect(openedActions.at(-1)).toMatchObject({ type: "open", threadId: second.threadId });
+  await advance(171);
   expect(document.querySelectorAll(".completion-toast-card")).toHaveLength(1);
-  expect(document.querySelector(".completion-toast").hidden).toBe(false);
+  expect(cards[1].dataset.depth).toBe("0");
+  expect(cards[1].inert).toBe(false);
+  expect(pager.hidden).toBe(true);
 });
 
 it("limits overlapping completion notifications to the newest three cards", async () => {
@@ -431,50 +453,6 @@ it("keeps the completion toast hidden when its popup preference is disabled", as
   expect(document.querySelector(".completion-toast").hidden).toBe(true);
 });
 
-it("keeps stacked Agent badges individually interactive and brings the pointed badge forward", async () => {
-  const parent = {
-    threadId: "stack-parent", title: "Parent task", project: "demo", harness: { id: "codex", name: "Codex" },
-    state: "running", updatedAt: 5,
-  };
-  const agents = Array.from({ length: 4 }, (_, index) => ({
-    threadId: `stack-agent-${index + 1}`, parentThreadId: parent.threadId, title: `Child task ${index + 1}`,
-    project: "demo", harness: { id: "codex", name: "Codex" }, state: "running", updatedAt: 4 - index,
-  }));
-  const companion = await mountWindow({ sessions: [parent, ...agents] });
-  dispatch(companion, "pointerenter", { pointerType: "mouse" });
-  await advance(220);
-
-  const strip = document.querySelector(".session-card .agent-strip");
-  const card = strip.closest(".session-card");
-  const summary = document.querySelector(".agent-summary");
-  const badges = [...strip.children];
-  expect(strip.dataset.count).toBe("4");
-  card.getBoundingClientRect = () => ({ left: 32, top: 96, right: 340, bottom: 220, width: 308, height: 124 });
-  document.querySelector(".session-list").getBoundingClientRect = () => ({ left: 30, top: 80, right: 342, bottom: 400, width: 312, height: 320 });
-  summary.getBoundingClientRect = () => ({ left: 40, top: 44, right: 218, bottom: 76, width: 178, height: 32 });
-  const badgeSize = 28;
-  const overlap = Number.parseFloat(strip.style.getPropertyValue("--agent-overlap")) || 0;
-  const badgeStep = badgeSize - overlap;
-  const rowLeft = 11;
-  for (const [index, badge] of badges.entries())
-    badge.getBoundingClientRect = () => ({ left: 32 + rowLeft + badgeStep * index, top: 120, right: 32 + rowLeft + badgeStep * index + badgeSize, bottom: 120 + badgeSize, width: badgeSize, height: badgeSize });
-  expect(badgeStep).toBeLessThanOrEqual(badgeSize);
-  expect(badgeStep).toBeGreaterThan(badgeSize - 13);
-  expect(rowLeft).toBeLessThanOrEqual(12);
-  const lastBadge = badges.at(-1);
-  lastBadge.getBoundingClientRect = () => ({ left: 32 + rowLeft + badgeStep * (badges.length - 1), top: 120, right: 32 + rowLeft + badgeStep * (badges.length - 1) + badgeSize, bottom: 120 + badgeSize, width: badgeSize, height: badgeSize });
-  for (const [index, badge] of badges.entries()) {
-    dispatch(badge, "pointerenter", { pointerType: "mouse" });
-    expect(summary.querySelector("small").textContent).toBe(badge.dataset.summary);
-    dispatch(badge, "pointerleave");
-  }
-  dispatch(document, "keydown", { key: "Tab" });
-  badges.at(-1).focus();
-  expect(summary.querySelector("small").textContent).toBe(badges.at(-1).dataset.summary);
-  badges.at(-1).click();
-  expect(openedActions).toMatchObject([{ type: "open", threadId: badges.at(-1).dataset.threadId }]);
-});
-
 it("collapses on pointer exit despite mouse-origin focus and handles re-entry", async () => {
   const companion = await mountWindow();
   const panel = document.querySelector(".session-panel");
@@ -487,16 +465,24 @@ it("collapses on pointer exit despite mouse-origin focus and handles re-entry", 
   preferenceControl.focus();
   expect(document.activeElement).toBe(preferenceControl);
   dispatch(companion, "pointerleave");
-  await advance(281);
+  await advance(199);
+  expect(panel.dataset.motion).not.toBe("closing");
+  await advance(1);
+  expect(panel.dataset.motion).toBe("closing");
+  expect(panel.hidden).toBe(false);
+  await advance(171);
   expect(panel.hidden).toBe(true);
 
   dispatch(companion, "pointerenter", { pointerType: "mouse" });
-  await advance(220);
-  expect(panel.hidden).toBe(false);
+  await advance(120);
+  expect(panel.dataset.motion).toBe("opening");
   dispatch(companion, "pointerleave");
-  await advance(180);
+  await advance(250);
+  expect(panel.dataset.motion).toBe("closing");
   dispatch(companion, "pointerenter", { pointerType: "mouse" });
+  expect(panel.dataset.motion).toBe("restoring");
   await advance(400);
+  expect(panel.dataset.motion).toBe("open");
   expect(panel.hidden).toBe(false);
 });
 
@@ -506,8 +492,11 @@ it("keeps the panel open across its contents and while pinned by clicking the pe
   const pet = document.querySelector(".pet-button");
   dispatch(companion, "pointerenter", { pointerType: "mouse" });
   await advance(220);
+  dispatch(document.body, "pointermove", { pointerType: "mouse" });
+  await advance(180);
+  expect(panel.dataset.motion).not.toBe("closing");
   dispatch(document.querySelector(".session-list"), "pointermove", { pointerType: "mouse" });
-  await advance(350);
+  await advance(371);
   expect(panel.hidden).toBe(false);
 
   pet.click();
@@ -545,7 +534,8 @@ it("supports keyboard focus and Escape without an automatic reopen", async () =>
   expect(panel.hidden).toBe(false);
 
   dispatch(document, "keydown", { key: "Escape" });
-  expect(panel.hidden).toBe(true);
+  expect(panel.dataset.motion).toBe("closing");
+  expect(panel.hidden).toBe(false);
   await advance(350);
   expect(panel.hidden).toBe(true);
 
@@ -554,20 +544,21 @@ it("supports keyboard focus and Escape without an automatic reopen", async () =>
   companion.dispatchEvent(new dom.window.Event("focusout"));
   document.querySelector(".pet-button").blur();
   await Promise.resolve();
-  await advance(281);
+  await advance(371);
   expect(panel.hidden).toBe(true);
 });
 
-it("keeps the completion toast below the pet with comfortable spacing", async () => {
+it("resumes a completion countdown with its remaining time after hover", async () => {
   const session = {
     threadId: "toast-position", title: "Position the completion toast", project: "extensions",
     harness: { id: "codex", name: "Codex" }, state: "running", updatedAt: 4,
   };
   await mountWindow({ sessions: [session] });
   const toast = document.querySelector(".completion-toast");
-  const pet = document.querySelector(".pet-button");
-  pet.getBoundingClientRect = () => ({ left: 480, right: 640, top: 220, bottom: 410, width: 160, height: 190 });
-  toast.getBoundingClientRect = () => ({ left: 0, right: 196, top: 0, bottom: 70, width: 196, height: 70 });
+  const stage = document.querySelector(".pet-stage");
+  expect(toast.parentElement).toBe(stage);
+  expect(toast.previousElementSibling).toBe(document.querySelector(".pet-button"));
+  expect(stage.dataset.completion).toBe("true");
   fixtureState.activity = {
     ...fixtureState.activity,
     revision: 5,
@@ -576,8 +567,22 @@ it("keeps the completion toast below the pet with comfortable spacing", async ()
   };
   await advance(1500);
 
-  expect(Number.parseFloat(toast.style.left)).toBe(462);
-  expect(Number.parseFloat(toast.style.top)).toBe(432);
+  const card = toast.querySelector(".completion-toast-card");
+  expect(card.dataset.counting).toBe("true");
+  await advance(1800);
+  dispatch(toast, "pointerenter", { pointerType: "mouse" });
+  expect(card.dataset.counting).toBe("false");
+  await advance(5200);
+  expect(toast.hidden).toBe(false);
+  expect(card.classList.contains("is-exiting")).toBe(false);
+  dispatch(toast, "pointerleave");
+  expect(card.dataset.counting).toBe("true");
+  await advance(2900);
+  expect(card.classList.contains("is-exiting")).toBe(false);
+  await advance(100);
+  expect(card.classList.contains("is-exiting")).toBe(true);
+  await advance(170);
+  expect(toast.hidden).toBe(true);
 });
 
 it("shows a passive Chinese working bubble with a live running count", async () => {
@@ -616,16 +621,13 @@ it("shows a passive Chinese working bubble with a live running count", async () 
   expect(status.querySelector("span").textContent).toBe("1 个任务运行中");
 });
 
-it("positions stacked completion notifications below the pet", async () => {
+it("only counts down the front completion and gives the next card its own lifetime", async () => {
   const sessions = Array.from({ length: 2 }, (_, index) => ({
     threadId: `below-pet-${index + 1}`, title: `Completed task ${index + 1}`, project: "extensions",
     harness: { id: "codex", name: "Codex" }, state: "running", updatedAt: index + 4,
   }));
   await mountWindow({ sessions });
-  const pet = document.querySelector(".pet-button");
-  pet.getBoundingClientRect = () => ({ left: 480, right: 640, top: 180, bottom: 360, width: 160, height: 180 });
   const toast = document.querySelector(".completion-toast");
-  toast.getBoundingClientRect = () => ({ left: 0, right: 196, top: 0, bottom: 70, width: 196, height: 70 });
 
   fixtureState.activity = {
     ...fixtureState.activity,
@@ -638,9 +640,16 @@ it("positions stacked completion notifications below the pet", async () => {
   };
   await advance(1500);
 
-  expect(Number.parseFloat(toast.style.left)).toBe(462);
-  expect(Number.parseFloat(toast.style.top)).toBe(382);
-  expect(toast.querySelectorAll(".completion-toast-card")).toHaveLength(2);
+  const cards = [...toast.querySelectorAll(".completion-toast-card")];
+  expect(cards.map((card) => card.dataset.counting)).toEqual(["true", "false"]);
+  await advance(4970);
+  expect(cards[0].isConnected).toBe(false);
+  expect(cards[1].dataset.depth).toBe("0");
+  expect(cards[1].dataset.counting).toBe("true");
+  await advance(4700);
+  expect(cards[1].classList.contains("is-exiting")).toBe(false);
+  await advance(270);
+  expect(toast.hidden).toBe(true);
 });
 
 it("collapses after the native window loses focus and clears timers on pagehide", async () => {
@@ -651,13 +660,35 @@ it("collapses after the native window loses focus and clears timers on pagehide"
   expect(panel.hidden).toBe(false);
 
   dom.window.dispatchEvent(new dom.window.Event("blur"));
-  await advance(281);
+  await advance(371);
   expect(panel.hidden).toBe(true);
 
   dispatch(companion, "pointerenter", { pointerType: "mouse" });
   dom.window.dispatchEvent(new dom.window.Event("pagehide"));
   await advance(500);
   expect(panel.hidden).toBe(true);
+});
+
+it("uses Desktop read state for completed cards without suppressing the completion toast and keeps empty project copy clean", async () => {
+  const session = { threadId: "desktop-read", title: "Desktop read task", project: "", harness: { id: "codex", name: "Codex" }, state: "running", updatedAt: 1 };
+  const companion = await mountWindow({ sessions: [session] });
+  dispatch(companion, "pointerenter", { pointerType: "mouse" });
+  await advance(220);
+  const card = document.querySelector('.session-card[data-thread-id="desktop-read"]');
+  expect(card.querySelector(".session-copy small").textContent).toBe("Codex");
+  expect(card.querySelector(".session").getAttribute("aria-label")).not.toContain(" ·  · ");
+
+  fixtureState.activity = {
+    ...fixtureState.activity,
+    revision: 5,
+    running: 0,
+    sessions: [{ ...session, state: "completed", updatedAt: 5 }],
+    notifications: [{ threadId: session.threadId, key: "desktop-read-completion", kind: "completed", revision: 5 }],
+  };
+  fixtureState.desktopUnread = [[session.threadId, false]];
+  await advance(1500);
+  expect(document.querySelector('.completed-entry[data-thread-id="desktop-read"]')).toBeNull();
+  expect(document.querySelector('.completion-toast-card[data-thread-id="desktop-read"]')).not.toBeNull();
 });
 
 it("does not keep delaying collapse while the pointer moves outside the companion", async () => {

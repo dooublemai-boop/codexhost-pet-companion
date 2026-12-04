@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { groupSessionFamilies } from "../shared/session-families.mjs";
-import { parseSessionReadMarkers, sessionFamilyActivity, sessionReadThrough, visibleSessionFamilies } from "../shared/session-visibility.mjs";
+import { floatingSessionTiers, parseSessionReadMarkers, sessionFamilyActivity, sessionReadThrough, visibleSessionFamilies } from "../shared/session-visibility.mjs";
 
 const session = (threadId, parentThreadId) => ({
   threadId,
@@ -20,7 +20,7 @@ describe("groupSessionFamilies", () => {
     ]);
   });
 
-  it("shows legacy and orphan sessions as independent cards", () => {
+  it("preserves legacy and orphan roots for consumers to classify", () => {
     const legacy = session("legacy");
     const orphan = session("orphan", "not-present");
 
@@ -47,6 +47,39 @@ describe("groupSessionFamilies", () => {
     expect(groupSessionFamilies([first, second])).toEqual([
       { session: first, agents: [second] },
     ]);
+  });
+});
+
+describe("floatingSessionTiers", () => {
+  it("keeps source order within each priority and never makes an orphan the hero", () => {
+    const tasks = [
+      { ...session("orphan-wait", "missing"), state: "waiting" },
+      { ...session("first-run"), state: "running" },
+      { ...session("done"), state: "completed" },
+      { ...session("first-fail"), state: "failed" },
+      { ...session("second-wait"), state: "waiting" },
+      { ...session("orphan-end", "missing"), state: "failed" },
+    ];
+    const activity = { epoch: "tasks", sessions: tasks, notifications: [
+      { threadId: "done", revision: 1 }, { threadId: "orphan-end", revision: 2 },
+    ] };
+    const { active, completed } = floatingSessionTiers(groupSessionFamilies(tasks), activity, new Map());
+    expect(active.map(({ session, tier }) => [session.threadId, tier])).toEqual([
+      ["orphan-wait", "secondary"], ["first-fail", "hero"], ["second-wait", "secondary"], ["first-run", "secondary"],
+    ]);
+    expect(completed.map(({ session }) => session.threadId)).toEqual(["done"]);
+  });
+
+  it("keeps a finished parent accessible while its child waits, then files the unread family as completed", () => {
+    const parent = { ...session("parent"), state: "completed" };
+    const child = { ...session("child", "parent"), state: "waiting" };
+    const sessions = [parent, child];
+    const activity = { epoch: "tasks", sessions, notifications: [{ threadId: "child", revision: 3 }] };
+    const classify = () => floatingSessionTiers(groupSessionFamilies(sessions), activity, new Map());
+    expect(classify().active).toMatchObject([{ session: parent, agents: [child], state: "waiting", tier: "hero" }]);
+    child.state = "completed";
+    expect(classify().active).toHaveLength(0);
+    expect(classify().completed).toMatchObject([{ session: parent, agents: [child], tier: "completed" }]);
   });
 });
 

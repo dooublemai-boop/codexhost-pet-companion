@@ -63,7 +63,12 @@ const floating = async (state = initial()) => {
 };
 
 it("waves only over the pet body and preserves the task panel hover behavior", async () => {
-  const { root, pet, renderer } = await floating();
+  const state = initial();
+  state.activity.sessions = [
+    { threadId: "parent", title: "Parent", state: "running" },
+    { threadId: "child", parentThreadId: "parent", title: "Child", state: "running" },
+  ];
+  const { root, pet, renderer } = await floating(state);
   const companion = root.querySelector(".companion");
   const panel = root.querySelector(".session-panel");
   expect(renderer.setState).toHaveBeenLastCalledWith("idle", { running: 0, hover: false });
@@ -72,12 +77,16 @@ it("waves only over the pet body and preserves the task panel hover behavior", a
   expect(renderer.setState).toHaveBeenLastCalledWith("idle", { running: 0, hover: true });
   await vi.advanceTimersByTimeAsync(220);
   expect(panel.hidden).toBe(false);
+  const rail = panel.querySelector(".subagents-rail");
+  expect(panel.querySelectorAll(".session-card")).toHaveLength(1);
   pointer(pet, "pointerleave");
-  pointer(panel, "pointermove");
+  pointer(rail, "pointermove");
+  rail.click();
+  expect(rail.getAttribute("aria-expanded")).toBe("true");
   expect(renderer.setState).toHaveBeenLastCalledWith("idle", { running: 0, hover: false });
   expect(panel.hidden).toBe(false);
   pointer(companion, "pointerleave");
-  await vi.advanceTimersByTimeAsync(281);
+  await vi.advanceTimersByTimeAsync(371);
   expect(panel.hidden).toBe(true);
 });
 

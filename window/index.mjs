@@ -3,7 +3,7 @@ import { translate } from "./strings.mjs";
 import { createHarnessIcons } from "./harness-icons.mjs";
 import { createSizeSlider } from "../shared/size-slider.mjs";
 import { groupSessionFamilies } from "../shared/session-families.mjs";
-import { parseSessionReadMarkers, sessionReadThrough, visibleSessionFamilies } from "../shared/session-visibility.mjs";
+import { parseSessionReadMarkers, sessionReadThrough, floatingSessionTiers } from "../shared/session-visibility.mjs";
 import { createCompletionEvents, createResultEvents, mergeResults } from "../shared/result-events.mjs";
 
 const root = document.querySelector("#pet");
@@ -15,17 +15,25 @@ document.documentElement.lang = locale;
 root.innerHTML = `<div class="companion">
   <section class="session-panel" id="overview" aria-label="Task cards" hidden>
     <div class="tasks-view">
-      <div class="session-list" aria-label="Recent sessions"></div>
+      <div class="session-list" aria-label="Recent sessions">
+        <div class="completed-dock" hidden>
+          <button class="completed-toggle" type="button" aria-expanded="false" aria-controls="completed-tasks"><span class="completed-check" aria-hidden="true">✓</span><span class="completed-label"></span><span class="mini-icons" aria-hidden="true"></span><span class="disclosure" aria-hidden="true">▾</span></button>
+          <div class="inline-drawer completed-drawer" id="completed-tasks" inert><div class="drawer-content completed-list"></div></div>
+        </div>
+      </div>
+      <button class="scroll-hint" data-direction="top" type="button" hidden></button>
+      <button class="scroll-hint" data-direction="bottom" type="button" hidden></button>
     </div>
     <div class="window-preferences" id="window-preferences" hidden><p class="preference-intro" data-label="preferencesHint"></p><div class="preference-fields"><label class="size-setting"><span data-label="size"></span><output class="size-value"></output><input class="size" type="range" min="120" max="260" step="4"></label><label><span><strong data-label="hover"></strong><small data-label="hoverHint"></small></span><input class="hover-expand" type="checkbox" role="switch"></label><label><span><strong data-label="completionPopup"></strong><small data-label="completionPopupHint"></small></span><input class="completion-popup" type="checkbox" role="switch"></label><label><span><strong data-label="bubble"></strong><small data-label="bubbleHint"></small></span><input class="show-status" type="checkbox" role="switch"></label><label><span><strong data-label="lock"></strong><small data-label="lockHint"></small></span><input class="lock-position" type="checkbox" role="switch"></label></div><button class="back secondary" data-label="back"></button><button class="hide quiet" data-label="hide"></button></div>
     <p class="feedback" role="status" hidden></p>
   </section>
-  <div class="pet-stage"><button class="pet-button" aria-controls="overview" aria-expanded="false"><canvas aria-hidden="true"></canvas></button>
-  <div class="status" role="status" aria-live="polite"><strong></strong><span></span></div></div>
+  <div class="pet-stage">
+    <div class="status" role="status" aria-live="polite"><strong></strong><span></span></div>
+    <button class="pet-button" aria-controls="overview" aria-expanded="false"><canvas aria-hidden="true"></canvas></button>
+    <aside class="completion-toast" aria-label="Completed tasks" hidden><div class="completion-toast-stack" aria-live="polite"></div><button class="completion-page" type="button" hidden></button></aside>
+  </div>
 </div>
-<aside class="completion-toast" aria-label="Completed tasks" aria-live="polite" hidden><div class="completion-toast-stack"></div></aside>
-<template id="completion-toast-template"><article class="completion-toast-card"><button class="completion-open" type="button"><span class="completion-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><path d="m5 12.5 4.5 4.5L19 7.5" pathLength="1" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span class="completion-copy"><strong class="completion-name"></strong><small class="completion-context"><span data-label="taskComplete"></span><span class="completion-agent"></span></small></span></button><button class="completion-dismiss" type="button" aria-label="Dismiss">×</button></article></template>
-<div class="agent-summary" aria-hidden="true" hidden><strong></strong><small></small></div>`;
+<template id="completion-toast-template"><article class="completion-toast-card"><div class="completion-progress" aria-hidden="true"></div><button class="completion-open" type="button"><span class="completion-avatar" aria-hidden="true"><span class="harness-icon"></span><span class="completion-mark"><svg viewBox="0 0 16 16" fill="none"><path d="m4 8 2.5 2.5L12 5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></span></span><span class="completion-copy"><strong class="completion-name"></strong><small class="completion-context"><span data-label="stateCompleted"></span><span class="completion-agent"></span></small></span></button><button class="completion-dismiss" type="button" aria-label="Dismiss">×</button></article></template>`;
 const query = (selector) => root.querySelector(selector);
 for (const node of root.querySelectorAll("[data-label]"))
   node.textContent = message(node.dataset.label);
@@ -45,18 +53,34 @@ const renderHarnessIcon = createHarnessIcons(signal, message("unknownAgent"));
 const on = (selector, type, listener) =>
   query(selector).addEventListener(type, listener, { signal });
 let sprite, identity, snapshot, refreshing, poll, hoverTimer, leaveTimer, feedbackTimer, dragStart;
-let completionToastFrame;
-const completionToastTimers = new Map();
-const completionToastExitTimers = new Map();
+const completionDuration = 4800;
+const exitDuration = 170;
+const toast = query(".completion-toast");
+const toastStack = query(".completion-toast-stack");
+const toastPage = query(".completion-page");
 const completionToasts = new Map();
+let frontToast, countingToast, completionTimer, lastToastWheel;
+let toastHovered = false;
+let panelEntryTimer, panelExitTimer, scrollFrame;
+const panel = query(".session-panel");
+const tasksView = query(".tasks-view");
+panel.dataset.motion = "closed";
 let sessionReadMarkers = new Map();
+let desktopUnread = new Map();
 const resultEvents = createResultEvents();
 const completionEvents = createCompletionEvents();
 let resultPet, pendingResult;
-const agentBadges = new Map();
-const agentSummary = query(".agent-summary");
 const sessionList = query(".session-list");
-let hoveredAgent, focusedAgent;
+const completedDock = query(".completed-dock");
+const completedToggle = query(".completed-toggle");
+const completedDrawer = query(".completed-drawer");
+const completedList = query(".completed-list");
+const rows = new Map();
+const childRows = new Map();
+let nextDrawerId = 0;
+let dockManuallyOpen;
+let hasActiveTasks = false;
+const completionHighlights = new Map();
 let stopped = false,
   expanded = false,
   pinned = false,
@@ -85,268 +109,273 @@ on(".pet-button", "pointerenter", (event) => {
 });
 on(".pet-button", "pointerleave", () => hoverPet(false));
 on(".pet-button", "pointercancel", () => hoverPet(false));
-const rows = new Map();
-const updateAgentStack = (card, activeBadge) => {
-  const strip = card.querySelector(".agent-strip");
-  const badges = [...strip.children];
-  const count = badges.length;
-  const style = window.getComputedStyle(strip);
-  const stripWidth = strip.clientWidth - Number.parseFloat(style.paddingLeft) - Number.parseFloat(style.paddingRight);
-  const availableWidth = stripWidth;
-  const overlap = count > 1
-    ? Math.max(0, Math.min(13, 28 - (availableWidth - 28) / (count - 1)))
-    : 0;
-  strip.style.setProperty("--agent-overlap", `${overlap}px`);
-  if (activeBadge?.closest(".agent-strip") === strip)
-    activeBadge.style.zIndex = String(count + 1);
-  else
-    for (const [index, badge] of badges.entries()) badge.style.zIndex = String(index + 1);
-};
 const cancelCollapse = () => {
   clearTimeout(leaveTimer);
   leaveTimer = undefined;
 };
-const updateAgentSummary = () => {
-  const badge = keyboardNavigation && focusedAgent?.isConnected
-    ? focusedAgent
-    : hoveredAgent?.isConnected
-      ? hoveredAgent
-      : focusedAgent;
-  if (!expanded || !badge?.isConnected || query(".tasks-view").hidden) {
-    agentSummary.hidden = true;
-    return;
-  }
-  agentSummary.dataset.threadId = badge.dataset.threadId;
-  const anchor = badge.getBoundingClientRect();
-  const listBounds = sessionList.getBoundingClientRect();
-  if (anchor.bottom <= listBounds.top || anchor.top >= listBounds.bottom) {
-    agentSummary.hidden = true;
-    return;
-  }
-  const card = badge.closest(".session-card").getBoundingClientRect();
-  const stage = query(".pet-stage").getBoundingClientRect();
-  agentSummary.querySelector("strong").textContent = badge.dataset.agentName;
-  agentSummary.querySelector("small").textContent = badge.dataset.summary;
-  agentSummary.title = badge.getAttribute("aria-label");
-  agentSummary.hidden = false;
-  const { width, height } = agentSummary.getBoundingClientRect();
-  const gap = 8;
-  let left = card.width >= width
-    ? Math.max(card.left, Math.min(anchor.left, card.right - width))
-    : anchor.left;
-  let top = card.top - height - gap;
-  if (top < gap) {
-    if (card.bottom + height + 2 * gap <= window.innerHeight) top = card.bottom + gap;
-    else {
-      top = Math.max(gap, stage.top + (stage.height - height) / 2);
-      const sides = [
-        { left: card.right + gap, available: window.innerWidth - card.right - 2 * gap },
-        { left: card.left - width - gap, available: card.left - 2 * gap },
-      ];
-      const side = sides.find(
-        (candidate) =>
-          candidate.available >= width &&
-          candidate.left + width <= stage.right + gap &&
-          (candidate.left >= stage.right || candidate.left + width <= stage.left),
-      );
-      if (side) left = side.left;
-    }
-  }
-  agentSummary.style.left = `${Math.max(gap, Math.min(left, window.innerWidth - width - gap))}px`;
-  agentSummary.style.top = `${Math.max(gap, Math.min(top, window.innerHeight - height - gap))}px`;
-};
 const updateHitRegions = () => {
-  if (!clickThroughSupported) return;
-  const regions = [...root.querySelectorAll(".pet-button, .window-preferences, .feedback")]
-    .map((node) => node.getBoundingClientRect())
-    .filter((rect) => rect.width > 0 && rect.height > 0)
-    .map(({ x, y, width, height }) => ({ x: Math.max(0, x), y: Math.max(0, y), width, height }));
-  const notificationRegions = [];
-  for (const card of query(".completion-toast-stack").children) {
-    const { x, y, width, height } = card.getBoundingClientRect();
-    if (!width || !height) continue;
-    notificationRegions.push({ x: Math.max(0, x), y: Math.max(0, y), width, height: card.dataset.depth === "0" ? height : 12 });
-  }
-  regions.push(...notificationRegions);
-  if (!query(".session-panel").hidden) {
-    const listBounds = sessionList.getBoundingClientRect();
-    const sessionRegionLimit = Math.max(0, 16 - regions.length);
-    let sessionRegionCount = 0;
-    for (const card of sessionList.querySelectorAll(".session-card")) {
-      if (sessionRegionCount >= sessionRegionLimit) break;
-      const { x, y, width, height } = card.getBoundingClientRect();
-      const left = Math.max(0, listBounds.left, x);
-      const top = Math.max(0, listBounds.top, y);
-      const right = Math.min(window.innerWidth, listBounds.right, x + width);
-      const bottom = Math.min(window.innerHeight, listBounds.bottom, y + height);
-      if (right <= left || bottom <= top) continue;
-      regions.push({ x: left, y: top, width: right - left, height: bottom - top });
-      sessionRegionCount += 1;
-    }
+  if (document.documentElement.dataset.clickThrough === "false") return;
+  const regions = [];
+  const include = (node) => {
+    const rect = node.getBoundingClientRect();
+    const x = Math.max(0, rect.left);
+    const y = Math.max(0, rect.top);
+    const width = Math.min(window.innerWidth, rect.right) - x;
+    const height = Math.min(window.innerHeight, rect.bottom) - y;
+    if (width > 0 && height > 0) regions.push({ x, y, width, height });
+  };
+  include(query(".pet-button"));
+  if (frontToast) include(toast);
+  // Keep the list's region during its exit so re-entry can reverse the transition.
+  if (!panel.hidden) {
+    include(tasksView.hidden ? query(".window-preferences") : sessionList);
+    include(query(".feedback"));
   }
   void window.codexhostWindow?.setHitRegions(regions).then((supported) => {
     if (!supported) document.documentElement.dataset.clickThrough = "false";
   }).catch(() => undefined);
 };
+const scrollHints = [...tasksView.querySelectorAll(".scroll-hint")];
+const updateList = () => {
+  if (tasksView.hidden || panel.hidden) return;
+  const { scrollTop, scrollHeight, clientHeight } = sessionList;
+  const end = scrollTop + clientHeight;
+  const fadeTop = scrollTop > 1;
+  const fadeBottom = scrollHeight - end > 1;
+  sessionList.dataset.fadeTop = String(fadeTop);
+  sessionList.dataset.fadeBottom = String(fadeBottom);
+  let above = 0;
+  let below = 0;
+  let visibleIndex = 0;
+  for (const card of sessionList.children) {
+    if (card.hidden || !card.matches(".session-card, .completed-dock")) continue;
+    const start = card.offsetTop;
+    const finish = start + card.offsetHeight;
+    if (start < scrollTop + 1 && fadeTop) above++;
+    if (finish > end - 1 && fadeBottom) below++;
+    if (panel.dataset.motion === "closed") {
+      const visible = finish > scrollTop && start < end;
+      card.style.setProperty("--ripple-delay", `${visible ? 26 * visibleIndex++ : 0}ms`);
+    }
+  }
+  for (const [index, hint] of scrollHints.entries()) {
+    const count = index === 0 ? above : below;
+    hint.hidden = !(index === 0 ? fadeTop : fadeBottom);
+    const label = message(index === 0 ? "scrollAbove" : "scrollBelow", { count: Math.max(1, count) });
+    if (hint.textContent !== label) hint.textContent = label;
+  }
+  return Math.max(0, visibleIndex - 1) * 26;
+};
 const layoutChanged = () => {
-  updateAgentSummary();
-  for (const card of rows.values()) updateAgentStack(card);
-  positionCompletionToast();
-  if (completionToastFrame === undefined) updateHitRegions();
+  if (!panel.hidden) {
+    const pet = query(".pet-button").getBoundingClientRect();
+    const stage = query(".pet-stage").getBoundingClientRect();
+    const height = panel.offsetHeight;
+    const center = pet.top + pet.height / 2;
+    const centeredLift = stage.bottom - center - height / 2;
+    const maximumLift = 2 * stage.bottom - window.innerHeight - height;
+    const margin = `${Math.max(0, Math.min(centeredLift, maximumLift))}px`;
+    if (panel.style.marginBottom !== margin) panel.style.marginBottom = margin;
+  }
+  updateList();
+  updateHitRegions();
 };
 const resize = new ResizeObserver(layoutChanged);
-resize.observe(query(".companion"));
-resize.observe(query(".session-panel"));
-resize.observe(sessionList);
-resize.observe(query(".completion-toast"));
-on(".session-list", "scroll", layoutChanged);
-window.addEventListener("resize", layoutChanged, { signal });
-const positionCompletionToast = () => {
-  const toast = query(".completion-toast");
-  if (toast.hidden) return;
-  const pet = query(".pet-button").getBoundingClientRect();
-  const toastBounds = toast.getBoundingClientRect();
-  if (!pet.width || !toastBounds.width) return;
-  const centeredLeft = pet.left + (pet.width - toastBounds.width) / 2;
-  const stackedRightOffset = Math.min(
-    Math.max(0, query(".completion-toast-stack").childElementCount - 1), 2,
-  ) * 5;
-  const rightLimit = Math.max(12, window.innerWidth - toastBounds.width - 12 - stackedRightOffset);
-  const left = Math.max(12, Math.min(centeredLeft, rightLimit));
-  const top = Math.max(12, Math.min(
-    pet.bottom + 22,
-    window.innerHeight - toastBounds.height - 12,
-  ));
-  toast.style.left = `${left}px`;
-  toast.style.top = `${top}px`;
+for (const node of [query(".companion"), panel, sessionList, toast, completedDrawer]) resize.observe(node);
+const setNarrowLayout = () => {
+  document.documentElement.dataset.narrow = String(window.innerWidth < 556);
 };
-const trackCompletionToastHitRegion = (startDelay = 0) => {
-  if (!clickThroughSupported) return;
-  clearTimeout(completionToastFrame);
-  completionToastFrame = undefined;
-  const stopAt = Date.now() + startDelay + 1_150;
-  const update = () => {
-    completionToastFrame = undefined;
-    if (stopped || !completionToasts.size) return;
-    updateHitRegions();
-    if (Date.now() < stopAt)
-      completionToastFrame = setTimeout(update, 40);
-  };
-  completionToastFrame = setTimeout(update, startDelay);
+setNarrowLayout();
+window.addEventListener("resize", () => {
+  setNarrowLayout();
+  layoutChanged();
+}, { signal });
+on(".session-list", "scroll", () => {
+  if (scrollFrame !== undefined) return;
+  scrollFrame = window.requestAnimationFrame(() => {
+    scrollFrame = undefined;
+    updateList();
+  });
+});
+for (const [index, hint] of scrollHints.entries()) {
+  hint.addEventListener("click", () => {
+    sessionList.scrollBy({ top: (index === 0 ? -1 : 1) * Math.max(70, sessionList.clientHeight * 0.36), behavior: reducedMotion.matches ? "instant" : "smooth" });
+  }, { signal });
+}
+const sessionDisplayTitle = (title) => {
+  if (!/^(?:[a-z]:[\\/]|\\\\|\/)/i.test(title)) return title;
+  return title.split(/[\\/]/).filter(Boolean).at(-1) || title;
 };
-const dismissCompletionToast = (key) => {
-  const card = completionToasts.get(key);
-  if (!card) return;
-  clearTimeout(completionToastTimers.get(key));
-  completionToastTimers.delete(key);
-  clearTimeout(completionToastExitTimers.get(key));
-  const finishDismiss = () => {
-    completionToastExitTimers.delete(key);
-    completionToasts.delete(key);
-    card.remove();
-    updateCompletionToastDepths();
-    if (completionToasts.size === 0) {
-      const toast = query(".completion-toast");
-      toast.hidden = true;
-      toast.classList.remove("is-visible");
-      updateHitRegions();
-    }
-  };
-  if (reducedMotion.matches) {
-    finishDismiss();
-    return;
-  }
-  card.classList.remove("is-entering");
-  card.classList.add("is-exiting");
-  completionToastExitTimers.set(key, setTimeout(finishDismiss, 260));
-  trackCompletionToastHitRegion(260);
-  updateHitRegions();
+const toastOrder = () => [...completionToasts.values()].reverse().filter((item) => !item.exiting);
+const stopCountdown = () => {
+  if (!countingToast) return;
+  clearTimeout(completionTimer);
+  countingToast.remaining = Math.max(0, countingToast.deadline - Date.now());
+  countingToast.card.dataset.counting = "false";
+  countingToast = undefined;
+};
+const syncCountdown = () => {
+  const next = !toastHovered && !(keyboardNavigation && toast.contains(document.activeElement)) && !frontToast?.exiting
+    ? frontToast : undefined;
+  if (countingToast === next) return;
+  stopCountdown();
+  if (!next) return;
+  countingToast = next;
+  next.deadline = Date.now() + next.remaining;
+  next.card.dataset.counting = "true";
+  completionTimer = setTimeout(() => dismissCompletionToast(next), next.remaining);
 };
 const updateCompletionToastDepths = () => {
-  const cards = [...query(".completion-toast-stack").children];
-  cards.forEach((card, index) => {
-    card.dataset.depth = String(index);
-    if (card.classList.contains("is-entering")) card.style.zIndex = "5";
-    else card.style.removeProperty("z-index");
-    card.style.setProperty("--completion-shift", `${Math.min(index, 2) * 5}px`);
-    card.style.setProperty("--completion-offset", `${-8 * index}px`);
-    card.style.setProperty("--completion-arrival-delay", `${Math.min(index * 80, 160)}ms`);
-  });
-  query(".completion-toast").setAttribute("aria-label", message("completedTaskCount", { count: cards.length }));
-  positionCompletionToast();
+  const order = toastOrder();
+  const selected = order.indexOf(frontToast);
+  for (const [index, item] of order.entries()) {
+    const depth = selected < 0 ? index + 1 : (index - selected + order.length) % order.length;
+    item.card.dataset.depth = String(depth);
+    item.card.inert = depth !== 0;
+    item.card.setAttribute("aria-hidden", String(depth !== 0));
+    for (const control of item.card.querySelectorAll("button")) control.tabIndex = depth === 0 ? 0 : -1;
+  }
+  toast.hidden = completionToasts.size === 0;
+  if (toast.hidden) toastHovered = false;
+  toast.setAttribute("aria-label", message("completedTaskCount", { count: order.length }));
+  toastPage.hidden = selected < 0 || order.length < 2;
+  toastPage.disabled = false;
+  if (!toastPage.hidden) {
+    toastPage.textContent = `${selected + 1}/${order.length}`;
+    toastPage.setAttribute("aria-label", message("nextCompletion", { page: selected + 1, count: order.length }));
+  }
+  syncCountdown();
   updateHitRegions();
 };
-on(".completion-toast-stack", "animationend", (event) => {
-  if (event.target.matches(".completion-toast-card") && event.animationName === "completion-toast-card-arrive") {
-    event.target.classList.remove("is-entering");
-    event.target.style.removeProperty("z-index");
-    trackCompletionToastHitRegion();
-  }
-});
-reducedMotion.addEventListener?.("change", ({ matches }) => {
-  if (!matches) return;
-  clearTimeout(completionToastFrame);
-  completionToastFrame = undefined;
-  for (const card of completionToasts.values()) {
-    card.classList.remove("is-entering", "is-exiting");
-    card.dataset.immediate = "true";
-  }
+const removeCompletionToast = (item) => {
+  clearTimeout(item.exitTimer);
+  completionToasts.delete(item.key);
+  item.card.remove();
+};
+const dismissCompletionToast = (item) => {
+  if (item !== frontToast || item.exiting) return;
+  const order = toastOrder();
+  const next = order[(order.indexOf(item) + 1) % order.length];
+  const restoreFocus = item.card.contains(document.activeElement);
+  item.exiting = true;
+  toastPage.disabled = true;
+  syncCountdown();
+  const finish = () => {
+    removeCompletionToast(item);
+    if (frontToast === item) frontToast = next !== item && completionToasts.has(next.key) ? next : toastOrder()[0];
+    updateCompletionToastDepths();
+    if (restoreFocus && document.activeElement === document.body)
+      (frontToast?.card.querySelector(".completion-open") ?? query(".pet-button")).focus({ preventScroll: true });
+  };
+  item.card.classList.remove("is-entering");
+  item.card.classList.add("is-exiting");
+  item.card.inert = true;
+  if (reducedMotion.matches) finish();
+  else item.exitTimer = setTimeout(finish, exitDuration);
+};
+const rotateCompletionToast = (direction) => {
+  const order = toastOrder();
+  const selected = order.indexOf(frontToast);
+  if (order.length < 2 || selected < 0) return;
+  const restoreFocus = frontToast.card.contains(document.activeElement);
+  frontToast = order[(selected + direction + order.length) % order.length];
   updateCompletionToastDepths();
-}, { signal });
-const showCompletionToast = (session, result) => {
+  if (restoreFocus) frontToast.card.querySelector(".completion-open").focus({ preventScroll: true });
+};
+const addCompletionToast = (session, result) => {
   const key = JSON.stringify([result.epoch, result.threadId, result.key, result.revision]);
   if (completionToasts.has(key)) return;
-  while (completionToasts.size >= 3) {
-    const oldest = completionToasts.keys().next().value;
-    if (!oldest) break;
-    const card = completionToasts.get(oldest);
-    completionToasts.delete(oldest);
-    clearTimeout(completionToastTimers.get(oldest));
-    completionToastTimers.delete(oldest);
-    clearTimeout(completionToastExitTimers.get(oldest));
-    completionToastExitTimers.delete(oldest);
-    card?.remove();
-  }
-  const toast = query(".completion-toast");
+  if (completionToasts.size >= 3) removeCompletionToast(completionToasts.values().next().value);
   const card = query("#completion-toast-template").content.firstElementChild.cloneNode(true);
   const sessionName = session.title || message("untitled");
+  const agentName = session.harness?.name || message("unknownAgent");
   card.dataset.threadId = session.threadId;
-  card.querySelector(".completion-name").textContent = sessionName;
-  card.querySelector(".completion-agent").textContent = session.harness?.name || message("unknownAgent");
-  card.querySelector(".completion-open").setAttribute(
-    "aria-label",
-    `${message("taskComplete")} · ${sessionName} · ${session.harness?.name || message("unknownAgent")}`,
-  );
-  const wasHidden = toast.hidden;
-  const depth = query(".completion-toast-stack").childElementCount;
-  completionToasts.set(key, card);
-  completionToastTimers.set(key, setTimeout(() => dismissCompletionToast(key), 4800));
-  toast.hidden = false;
-  query(".completion-toast-stack").prepend(card);
-  updateCompletionToastDepths();
-  positionCompletionToast();
-  resize.observe(card);
-  if (reducedMotion.matches) card.dataset.immediate = "true";
-  else {
-    void card.offsetWidth;
-    card.classList.add("is-entering");
-  }
-  if (wasHidden) {
-    toast.classList.remove("is-visible");
-    void toast.offsetWidth;
-    toast.classList.add("is-visible");
-  }
-  trackCompletionToastHitRegion(wasHidden ? 0 : Math.min(depth * 80, 160));
+  card.dataset.counting = "false";
+  card.style.setProperty("--completion-duration", `${completionDuration}ms`);
+  card.querySelector(".completion-name").textContent = sessionDisplayTitle(sessionName);
+  card.querySelector(".completion-agent").textContent = agentName;
+  const open = card.querySelector(".completion-open");
+  open.title = sessionName;
+  open.setAttribute("aria-label", `${message("taskComplete")} · ${sessionName} · ${agentName}`);
+  renderHarnessIcon(card.querySelector(".harness-icon"), session.harness);
+  const item = { key, card, remaining: completionDuration };
+  completionToasts.set(key, item);
+  toastStack.prepend(card);
+  return item;
+};
+on(".completion-toast", "pointerenter", (event) => {
+  if (event.pointerType !== "mouse") return;
+  toastHovered = true;
+  syncCountdown();
+});
+const leaveToast = () => {
+  toastHovered = false;
+  syncCountdown();
+};
+on(".completion-toast", "pointerleave", leaveToast);
+on(".completion-toast", "pointercancel", leaveToast);
+on(".completion-toast", "focusin", syncCountdown);
+on(".completion-toast", "focusout", () => queueMicrotask(() => { if (!stopped) syncCountdown(); }));
+on(".completion-page", "click", (event) => rotateCompletionToast(event.shiftKey ? -1 : 1));
+const wheelToast = (event) => {
+  if (toastOrder().length < 2 || !event.deltaY) return;
+  event.preventDefault();
+  if (lastToastWheel !== undefined && Date.now() - lastToastWheel < 240) return;
+  lastToastWheel = Date.now();
+  rotateCompletionToast(Math.sign(event.deltaY));
+};
+toast.addEventListener("wheel", wheelToast, { signal, passive: false });
+on(".completion-toast-stack", "animationend", (event) => {
+  if (event.animationName === "completion-toast-arrive") event.target.classList.remove("is-entering");
+});
+const finishPanelExit = () => {
+  clearTimeout(panelExitTimer);
+  panelExitTimer = undefined;
+  panel.hidden = true;
+  panel.inert = true;
+  panel.dataset.motion = "closed";
   updateHitRegions();
 };
 const expand = (value) => {
+  if (expanded === value) return;
   expanded = value;
-  query(".session-panel").hidden = !value;
-  for (const node of root.querySelectorAll("[aria-controls='overview']"))
-    node.setAttribute("aria-expanded", String(value));
+  query(".pet-button").setAttribute("aria-expanded", String(value));
   root.dataset.expanded = String(value);
-  if (!value) agentSummary.hidden = true;
-  layoutChanged();
+  if (value) {
+    const reversing = panel.dataset.motion === "closing";
+    clearTimeout(panelExitTimer);
+    panelExitTimer = undefined;
+    panel.hidden = false;
+    panel.inert = false;
+    const delay = updateList() ?? 0;
+    if (reducedMotion.matches) panel.dataset.motion = "open";
+    else {
+      // Commit the collapsed style before transitioning to each card's arc position.
+      void panel.offsetWidth;
+      panel.dataset.motion = reversing ? "restoring" : "opening";
+      panelEntryTimer = setTimeout(() => { panel.dataset.motion = "open"; }, 280 + delay);
+    }
+    layoutChanged();
+  } else {
+    clearTimeout(panelEntryTimer);
+    panel.dataset.motion = "closing";
+    if (reducedMotion.matches) finishPanelExit();
+    else panelExitTimer = setTimeout(finishPanelExit, exitDuration);
+  }
+};
+reducedMotion.addEventListener?.("change", ({ matches }) => {
+  if (matches && panel.dataset.motion === "closing") finishPanelExit();
+}, { signal });
+const resumeHover = () => {
+  cancelCollapse();
+  if (suppressed || snapshot?.settings.hoverExpand === false) return;
+  clearTimeout(hoverTimer);
+  if (panel.dataset.motion === "closing") expand(true);
+  else if (!expanded) {
+    hoverTimer = setTimeout(() => {
+      if (pointerInside && !suppressed && snapshot?.settings.hoverExpand !== false) expand(true);
+    }, 120);
+  }
 };
 const toggle = () => {
   if (expanded && pinned) {
@@ -365,9 +394,10 @@ const scheduleCollapse = () => {
   leaveTimer = setTimeout(() => {
     leaveTimer = undefined;
     if (!pinned && !pointerInside && !keyboardFocus) expand(false);
-  }, 280);
+  }, 200);
 };
 const close = () => {
+  const restoreFocus = keyboardNavigation || panel.contains(document.activeElement);
   clearTimeout(hoverTimer);
   cancelCollapse();
   keyboardFocus = false;
@@ -375,30 +405,22 @@ const close = () => {
   suppressed = true;
   pinned = false;
   preferences(false);
-  query(".pet-button").focus({ preventScroll: true });
+  if (restoreFocus) query(".pet-button").focus({ preventScroll: true });
   expand(false);
-  suppressed = pointerInside;
 };
 on(".companion", "pointerenter", (event) => {
   if (event.pointerType !== "mouse") return;
-  if (event.target.closest(".status")) {
+  if (event.target.closest(".status, .completion-toast")) {
     clearTimeout(hoverTimer);
     hoverTimer = undefined;
     return;
   }
   pointerInside = true;
-  cancelCollapse();
-  if (suppressed || snapshot?.settings.hoverExpand === false) return;
-  clearTimeout(hoverTimer);
-  hoverTimer = setTimeout(() => {
-    if (pointerInside && !suppressed && snapshot?.settings.hoverExpand !== false) expand(true);
-  }, 220);
+  resumeHover();
 });
 const pointerLeft = () => {
   pointerInside = false;
   hoverPet(false);
-  hoveredAgent = undefined;
-  layoutChanged();
   suppressed = false;
   scheduleCollapse();
 };
@@ -410,23 +432,16 @@ document.addEventListener("pointerout", (event) => {
 const pointerInput = (event) => {
   keyboardNavigation = false;
   keyboardFocus = false;
-  focusedAgent = undefined;
-  pointerInside = query(".companion").contains(event.target) && !event.target.closest?.(".status");
-  const pointerBadge = event.pointerType === "mouse" ? event.target.closest?.(".agent-badge") : null;
-  if (hoveredAgent && hoveredAgent !== pointerBadge) {
-    hoveredAgent = undefined;
-  }
-  if (pointerBadge) {
-    hoveredAgent = pointerBadge;
-    updateAgentStack(pointerBadge.closest(".session-card"), hoveredAgent, focusedAgent);
-  } else if (hoveredAgent) {
-    hoveredAgent = undefined;
-  }
+  const wasInside = pointerInside;
+  const interactive = event.target.closest?.(".pet-button, .session-list, .scroll-hint, .window-preferences, .feedback");
+  pointerInside = Boolean(interactive);
   if (event.pointerType === "mouse")
     hoverPet(query(".pet-button").contains(event.target) && !dragStart?.dragged);
-  if (pointerInside) cancelCollapse();
-  else scheduleCollapse();
-  layoutChanged();
+  syncCountdown();
+  if (pointerInside) {
+    cancelCollapse();
+    if ((!wasInside || panel.dataset.motion === "closing") && event.pointerType === "mouse") resumeHover();
+  } else scheduleCollapse();
 };
 document.addEventListener("pointerdown", pointerInput, { signal, capture: true });
 document.addEventListener("pointermove", pointerInput, { signal, capture: true });
@@ -434,21 +449,27 @@ document.addEventListener("keydown", (event) => {
   if (event.key !== "Tab") return;
   keyboardNavigation = true;
   suppressed = false;
-  if (query(".companion").contains(document.activeElement)) {
+  if (query(".companion").contains(document.activeElement) && !toast.contains(document.activeElement)) {
+    const enteringFromPet = !expanded && document.activeElement === query(".pet-button") && !event.shiftKey;
     keyboardFocus = true;
     clearTimeout(hoverTimer);
     cancelCollapse();
     expand(true);
+    const firstTask = enteringFromPet && sessionList.querySelector(".session-card > .session, .completed-dock:not([hidden]) .completed-toggle");
+    if (firstTask) {
+      event.preventDefault();
+      firstTask.focus();
+    }
   }
 }, { signal });
 window.addEventListener("blur", () => {
   keyboardNavigation = false;
   keyboardFocus = false;
-  focusedAgent = undefined;
   pointerLeft();
+  leaveToast();
 }, { signal });
-on(".companion", "focusin", () => {
-  if (!suppressed && keyboardNavigation) {
+on(".companion", "focusin", (event) => {
+  if (!suppressed && keyboardNavigation && !toast.contains(event.target)) {
     keyboardFocus = true;
     cancelCollapse();
     expand(true);
@@ -457,7 +478,7 @@ on(".companion", "focusin", () => {
 on(".companion", "focusout", () => {
   queueMicrotask(() => {
     if (stopped) return;
-    if (!query(".companion").contains(document.activeElement)) keyboardFocus = false;
+    if (!query(".companion").contains(document.activeElement) || toast.contains(document.activeElement)) keyboardFocus = false;
     if (!pointerInside && !keyboardFocus) scheduleCollapse();
   });
 });
@@ -586,18 +607,12 @@ if (sizeEvents) {
 }
 on(".hide", "click", () => void action({ type: "hide" }));
 on(".completion-toast", "click", (event) => {
-  const card = event.target.closest(".completion-toast-card");
-  if (!card || !query(".completion-toast").contains(card)) return;
-  const key = [...completionToasts].find(([, item]) => item === card)?.[0];
-  if (key === undefined) return;
-  if (event.target.closest(".completion-dismiss")) {
-    dismissCompletionToast(key);
-    return;
-  }
-  if (!event.target.closest(".completion-open")) return;
-  const session = snapshot?.activity.sessions?.find((item) => item.threadId === card.dataset.threadId);
-  if (session) void action({ type: "open", threadId: session.threadId });
-  dismissCompletionToast(key);
+  const item = frontToast;
+  if (!item || item.exiting || !item.card.contains(event.target)) return;
+  if (event.target.closest(".completion-open"))
+    void action({ type: "open", threadId: item.card.dataset.threadId });
+  else if (!event.target.closest(".completion-dismiss")) return;
+  dismissCompletionToast(item);
 });
 for (const [selector, key] of [
   [".hover-expand", "hoverExpand"],
@@ -607,148 +622,191 @@ for (const [selector, key] of [
 ])
   on(selector, "change", (event) => void configure({ [key]: event.target.checked }));
 
+const stateLabel = (state) => message(`state${state[0].toUpperCase()}${state.slice(1)}`);
+const setDrawer = (button, drawer, open) => {
+  button.setAttribute("aria-expanded", String(open));
+  drawer.dataset.open = String(open);
+  drawer.toggleAttribute("inert", !open);
+};
+const updateDock = () => setDrawer(completedToggle, completedDrawer, dockManuallyOpen ?? !hasActiveTasks);
+on(".completed-toggle", "click", () => {
+  dockManuallyOpen = completedToggle.getAttribute("aria-expanded") !== "true";
+  updateDock();
+});
+const fillMiniIcons = (stack, sessions) => {
+  while (stack.children.length > sessions.length) stack.lastElementChild.remove();
+  for (const [index, session] of sessions.entries()) {
+    let icon = stack.children[index];
+    if (!icon) {
+      icon = document.createElement("span");
+      icon.className = "harness-icon";
+      stack.append(icon);
+    }
+    icon.dataset.state = session.state;
+    renderHarnessIcon(icon, session.harness);
+  }
+};
+const createSessionRow = (id) => {
+  const row = document.createElement("article");
+  row.className = "session-row";
+  row.dataset.threadId = id;
+  row.innerHTML = `<button class="session" type="button"><span class="session-avatar harness-icon"></span><span class="session-copy"><strong></strong><small></small></span><span class="session-project"></span><span class="session-end"><span class="session-state"></span><span class="unread"></span></span></button>
+    <button class="subagents-rail" type="button" aria-expanded="false" hidden><span class="mini-icons" aria-hidden="true"></span><span class="subagents-label"></span><span class="subagents-state"></span><span class="disclosure" aria-hidden="true">›</span></button>
+    <div class="inline-drawer subagents-drawer" inert><div class="drawer-content subagents-list"></div></div>`;
+  const rail = row.querySelector(".subagents-rail");
+  const drawer = row.querySelector(".subagents-drawer");
+  drawer.id = `subagents-${++nextDrawerId}`;
+  rail.setAttribute("aria-controls", drawer.id);
+  rail.addEventListener("click", () => setDrawer(rail, drawer, rail.getAttribute("aria-expanded") !== "true"), { signal });
+  row.querySelector(".session").addEventListener("click", () => void action({ type: "open", threadId: id }), { signal });
+  resize.observe(drawer);
+  return row;
+};
+const renderChildren = (row, agents) => {
+  const rail = row.querySelector(".subagents-rail");
+  const drawer = row.querySelector(".subagents-drawer");
+  const list = drawer.firstElementChild;
+  rail.hidden = drawer.hidden = !agents.length;
+  if (!agents.length) return;
+  const waiting = agents.filter((agent) => agent.state === "waiting").length;
+  const running = agents.filter((agent) => agent.state === "running").length;
+  rail.querySelector(".subagents-label").textContent = message("subagents", { count: agents.length });
+  const state = rail.querySelector(".subagents-state");
+  state.dataset.state = waiting ? "waiting" : "running";
+  state.textContent = waiting ? message("subagentsWaiting", { count: waiting })
+    : running ? message("subagentsRunning", { count: running }) : "";
+  state.hidden = !state.textContent;
+  fillMiniIcons(rail.querySelector(".mini-icons"), agents.slice(0, 4));
+  for (const [index, agent] of agents.entries()) {
+    let button = childRows.get(agent.threadId);
+    if (!button) {
+      button = document.createElement("button");
+      button.type = "button";
+      button.className = "subagent-row";
+      button.dataset.threadId = agent.threadId;
+      button.innerHTML = `<span class="harness-icon"></span><span class="subagent-title"></span><span class="session-state"></span>`;
+      button.addEventListener("click", () => void action({ type: "open", threadId: agent.threadId }), { signal });
+      childRows.set(agent.threadId, button);
+    }
+    if (list.children[index] !== button) list.insertBefore(button, list.children[index] ?? null);
+    const title = agent.title || message("untitled");
+    const status = stateLabel(agent.state);
+    button.dataset.state = agent.state;
+    button.title = title;
+    button.setAttribute("aria-label", [title, agent.harness?.name || message("unknownAgent"), status].join(" · "));
+    button.querySelector(".subagent-title").textContent = sessionDisplayTitle(title);
+    button.querySelector(".session-state").textContent = status;
+    renderHarnessIcon(button.querySelector(".harness-icon"), agent.harness);
+  }
+  while (list.children.length > agents.length) list.lastElementChild.remove();
+};
 const renderSessions = (activity) => {
-  const list = sessionList;
-  const families = visibleSessionFamilies(
-    groupSessionFamilies(activity.sessions ?? []),
-    activity,
-    sessionReadMarkers,
-  );
-  const activeBadge = document.activeElement?.closest(".agent-badge");
-  const ids = new Set(families.map(({ session }) => session.threadId));
-  const agentIds = new Set(families.flatMap(({ agents }) => agents.map((agent) => agent.threadId)));
-  for (const [id, row] of rows)
-    if (!ids.has(id)) {
-      row.remove();
-      rows.delete(id);
-    }
-  for (const [id, badge] of agentBadges)
-    if (!agentIds.has(id)) {
-      badge.remove();
-      agentBadges.delete(id);
-    }
-  if (focusedAgent && !agentIds.has(focusedAgent.dataset.threadId)) focusedAgent = undefined;
-  if (!families.length) {
-    hoveredAgent = undefined;
-    focusedAgent = undefined;
-    agentSummary.hidden = true;
-    if (!list.querySelector(".empty")) {
-      const empty = document.createElement("div");
-      empty.className = "empty";
-      const title = document.createElement("strong");
-      title.textContent = message("empty");
-      const hint = document.createElement("p");
-      hint.textContent = message("emptyHint");
-      empty.append(title, hint);
-      list.append(empty);
-    }
-    return;
+  const { active, completed } = floatingSessionTiers(groupSessionFamilies(activity.sessions ?? []), activity, sessionReadMarkers, desktopUnread);
+  const families = [...active, ...completed];
+  const focus = document.activeElement;
+  const focusRow = focus?.closest(".session-row");
+  const idSet = new Set(families.map(({ session }) => session.threadId));
+  const childIds = new Set(families.flatMap(({ agents }) => agents.map(({ threadId }) => threadId)));
+  for (const [id, row] of rows) {
+    if (idSet.has(id)) continue;
+    resize.unobserve?.(row.querySelector(".subagents-drawer"));
+    row.remove();
+    rows.delete(id);
   }
-  list.querySelector(".empty")?.remove();
-  if (hoveredAgent && !agentIds.has(hoveredAgent.dataset.threadId)) hoveredAgent = undefined;
-  if (document.activeElement?.classList.contains("agent-badge"))
-    focusedAgent = document.activeElement;
-  families.forEach(({ session, agents, unread }, index) => {
-    let card = rows.get(session.threadId);
-    if (!card) {
-      card = document.createElement("article");
-      card.className = "session-card";
-      card.innerHTML = `<button class="session" type="button"><span class="session-avatar"><span class="harness-icon"></span><span class="indicator" aria-hidden="true"></span></span><span class="session-copy"><strong></strong><small></small></span><span class="session-end"><span class="session-state"></span><span class="unread"></span></span></button><div class="agent-strip" role="group" aria-label="" hidden></div>`;
-      card.querySelector(".session").addEventListener(
-        "click",
-        () => void action({ type: "open", threadId: session.threadId }),
-        { signal },
-      );
-      rows.set(session.threadId, card);
+  for (const [id, button] of childRows) {
+    if (childIds.has(id)) continue;
+    button.remove();
+    childRows.delete(id);
+  }
+  completionHighlights.clear();
+  if (hasActiveTasks !== Boolean(active.length)) dockManuallyOpen = undefined;
+  hasActiveTasks = active.length > 0;
+  completedDock.hidden = !completed.length;
+  if (completed.length) {
+    completedToggle.querySelector(".completed-label").textContent = message("completedDock", { count: completed.length });
+    fillMiniIcons(completedToggle.querySelector(".mini-icons"), completed.slice(0, 3).map(({ session }) => session));
+    updateDock();
+  } else dockManuallyOpen = undefined;
+
+  const empty = sessionList.querySelector(".empty");
+  if (families.length) empty?.remove();
+  else if (!empty) {
+    const placeholder = document.createElement("div");
+    placeholder.className = "empty";
+    placeholder.innerHTML = "<strong></strong><p></p>";
+    placeholder.querySelector("strong").textContent = message("empty");
+    placeholder.querySelector("p").textContent = message("emptyHint");
+    sessionList.prepend(placeholder);
+  }
+  for (const [index, family] of families.entries()) {
+    const { session, agents, unread, state, orphan, tier } = family;
+    const id = session.threadId;
+    let row = rows.get(id);
+    if (!row) {
+      row = createSessionRow(id);
+      rows.set(id, row);
     }
-    if (list.children[index] !== card) list.insertBefore(card, list.children[index] ?? null);
-    const name = session.title || message("untitled");
-    const stateKey = `state${session.state[0].toUpperCase()}${session.state.slice(1)}`;
-    card.dataset.state = session.state;
-    const strip = card.querySelector(".agent-strip");
-    strip.setAttribute("aria-label", message("delegatedAgents", { count: agents.length }));
-    strip.dataset.count = String(agents.length);
-    strip.hidden = agents.length === 0;
-    agents.forEach((agent, agentIndex) => {
-      let badge = agentBadges.get(agent.threadId);
-      if (!badge) {
-        badge = document.createElement("button");
-        badge.type = "button";
-        badge.className = "agent-badge";
-        badge.innerHTML = `<span class="harness-icon"></span>`;
-        badge.dataset.threadId = agent.threadId;
-        badge.addEventListener("click", () => void action({ type: "open", threadId: agent.threadId }), { signal });
-        badge.addEventListener("pointerleave", (event) => {
-          if (event.pointerType !== "mouse") return;
-          if (hoveredAgent === badge) hoveredAgent = undefined;
-          if (!keyboardNavigation) focusedAgent = undefined;
-          updateAgentStack(badge.closest(".session-card"), hoveredAgent, focusedAgent);
-          updateAgentSummary();
-        }, { signal });
-        badge.addEventListener("pointerenter", (event) => {
-          if (event.pointerType !== "mouse") return;
-          hoveredAgent = badge;
-          updateAgentStack(badge.closest(".session-card"), hoveredAgent);
-          updateAgentSummary();
-        }, { signal });
-        badge.addEventListener("focus", () => {
-          if (!keyboardNavigation) return;
-          focusedAgent = badge;
-          updateAgentStack(badge.closest(".session-card"), focusedAgent);
-          updateAgentSummary();
-        }, { signal });
-        badge.addEventListener("blur", () => {
-          if (focusedAgent === badge) focusedAgent = undefined;
-          updateAgentStack(badge.closest(".session-card"), hoveredAgent);
-          updateAgentSummary();
-        }, { signal });
-        agentBadges.set(agent.threadId, badge);
-      }
-      badge.dataset.state = agent.state;
-      const agentName = agent.harness?.name || message("unknownAgent");
-      const agentTitle = agent.title || message("untitled");
-      const agentState = message(`state${agent.state[0].toUpperCase()}${agent.state.slice(1)}`);
-      badge.dataset.agentName = agentName;
-      badge.dataset.summary = `${agentTitle} · ${agentState}`;
-      badge.setAttribute("aria-label", `${agentName} · ${badge.dataset.summary}`);
-      if (strip.children[agentIndex] !== badge)
-        strip.insertBefore(badge, strip.children[agentIndex] ?? null);
-      renderHarnessIcon(badge.querySelector(".harness-icon"), agent.harness);
-    });
-    while (strip.children.length > agents.length) strip.lastElementChild.remove();
-    updateAgentStack(card);
-    renderHarnessIcon(card.querySelector(".session .harness-icon"), session.harness);
-    card.querySelector(".session-copy strong").textContent = name;
+    const isCompleted = tier === "completed";
+    const parent = isCompleted ? completedList : sessionList;
+    const target = parent.children[isCompleted ? index - active.length : index];
+    if (target !== row) parent.insertBefore(row, target ?? null);
+    row.classList.toggle("session-card", !isCompleted);
+    row.classList.toggle("completed-entry", isCompleted);
+    row.dataset.tier = tier;
+    row.dataset.state = state;
+    const button = row.querySelector(".session");
+    const title = session.title || message("untitled");
     const agentName = session.harness?.name || message("unknownAgent");
-    card.querySelector(".session-copy small").textContent = `${agentName} · ${session.project}`;
-    card.querySelector(".session-state").textContent = message(stateKey);
-    card.querySelector(".unread").textContent = String(unread.length);
-    card.querySelector(".unread").hidden = !unread.length;
-    const sessionButton = card.querySelector(".session");
-    sessionButton.dataset.state = session.state;
-    sessionButton.title = `${message("openSession")} · ${name} · ${agentName}`;
-    sessionButton.setAttribute(
-      "aria-label",
-      `${message("openSession")} · ${name} · ${agentName} · ${session.project} · ${message(stateKey)}`,
-    );
-  });
-  if (activeBadge?.isConnected && activeBadge !== document.activeElement) {
-    focusedAgent = activeBadge;
-    activeBadge.focus({ preventScroll: true });
+    const project = session.project || "";
+    button.title = title;
+    button.dataset.state = state;
+    button.setAttribute("aria-label", [message("openSession"), title, agentName, project, stateLabel(state), orphan && message("childSession")].filter(Boolean).join(" · "));
+    row.querySelector(".session-copy strong").textContent = sessionDisplayTitle(title);
+    row.querySelector(".session-copy small").textContent = [orphan && message("childSession"), agentName, project].filter(Boolean).join(" · ");
+    const projectLine = row.querySelector(".session-project");
+    projectLine.classList.toggle("completed-project", isCompleted);
+    projectLine.textContent = project || (isCompleted ? agentName : "");
+    row.querySelector(".session-state").textContent = stateLabel(state);
+    const badge = row.querySelector(".unread");
+    badge.textContent = String(unread.length);
+    badge.hidden = !unread.length;
+    renderHarnessIcon(row.querySelector(".session-avatar"), session.harness);
+    renderChildren(row, agents);
+    const highlight = isCompleted && completedDrawer.hasAttribute("inert") ? completedDock : row;
+    for (const member of [session, ...agents]) completionHighlights.set(member.threadId, highlight);
   }
-  if (focusedAgent && !focusedAgent.isConnected) {
-    focusedAgent = undefined;
-    agentSummary.hidden = true;
+  if (focusRow && focus !== document.activeElement && !panel.hidden) {
+    if (focus.isConnected && !focus.closest("[inert], [hidden]")) focus.focus({ preventScroll: true });
+    else if (focusRow.isConnected && !focusRow.querySelector(".subagents-rail").hidden && !focusRow.closest("[inert]"))
+      focusRow.querySelector(".subagents-rail").focus({ preventScroll: true });
+    else (sessionList.querySelector(".session-card > .session, .completed-dock:not([hidden]) .completed-toggle") ?? query(".pet-button")).focus({ preventScroll: true });
   }
-  updateAgentSummary();
 };
 const presentCompletion = (results, activity) => {
   if (!results.length || snapshot?.settings.completionPopup === false) return;
+  let newest;
   for (const result of results) {
     const session = (activity.sessions ?? []).find((item) => item.threadId === result.threadId);
-    if (session) showCompletionToast(session, result);
+    if (!session) continue;
+    newest = addCompletionToast(session, result) ?? newest;
+    const row = completionHighlights.get(session.threadId);
+    if (expanded && !tasksView.hidden && row && !reducedMotion.matches) {
+      row.classList.remove("completion-highlight");
+      void row.offsetWidth;
+      row.classList.add("completion-highlight");
+    }
   }
+  if (!newest) return;
+  const restoreFocus = frontToast?.card.contains(document.activeElement);
+  frontToast = newest;
+  if (!reducedMotion.matches) newest.card.classList.add("is-entering");
+  updateCompletionToastDepths();
+  if (restoreFocus) newest.card.querySelector(".completion-open").focus({ preventScroll: true });
 };
+on(".session-list", "animationend", (event) => {
+  if (event.animationName === "session-completion-highlight")
+    event.target.classList.remove("completion-highlight");
+});
 const refresh = () =>
   (refreshing ??= (async () => {
     try {
@@ -757,6 +815,9 @@ const refresh = () =>
       const state = await response.json();
       if (stopped) return;
       sessionReadMarkers = parseSessionReadMarkers(state.sessionRead);
+      desktopUnread = new Map(Array.isArray(state.desktopUnread)
+        ? state.desktopUnread.filter((entry) => Array.isArray(entry) && entry.length === 2 && typeof entry[0] === "string" && typeof entry[1] === "boolean")
+        : []);
       const pet = state.selected;
       if (resultPet !== pet?.digest || pendingResult?.epoch !== state.activity.epoch) pendingResult = undefined;
       resultPet = pet?.digest;
@@ -805,12 +866,20 @@ const refresh = () =>
         : translate("zh-CN", "summary", { running, waiting });
       if (query(".status strong").textContent !== statusTitle)
         query(".status strong").textContent = statusTitle;
-      if (query(".status span").textContent !== statusSummary)
-        query(".status span").textContent = statusSummary;
+      const statusDetail = query(".status span");
+      if (statusDetail.textContent !== statusSummary) statusDetail.textContent = statusSummary;
+      statusDetail.dataset.compactSummary = isWorking ? `${running} 个任务运行中` : `${running} 运行 · ${waiting} 待处理`;
       query(".status").dataset.state = status;
       query(".status").dataset.running = String(isWorking);
       query(".status").hidden = state.settings.showStatus === false;
-      query(".pet-stage").dataset.status = String(state.settings.showStatus !== false);
+      const completionEnabled = state.settings.completionPopup !== false;
+      query(".pet-stage").dataset.completion = String(completionEnabled);
+      if (!completionEnabled && completionToasts.size) {
+        stopCountdown();
+        for (const item of completionToasts.values()) removeCompletionToast(item);
+        frontToast = undefined;
+        updateCompletionToastDepths();
+      }
       query(".hover-expand").checked = state.settings.hoverExpand !== false;
       query(".completion-popup").checked = state.settings.completionPopup !== false;
       query(".show-status").checked = state.settings.showStatus !== false;
@@ -840,11 +909,11 @@ window.addEventListener(
     clearTimeout(hoverTimer);
     cancelCollapse();
     clearTimeout(feedbackTimer);
-    clearTimeout(completionToastFrame);
-    for (const timer of completionToastTimers.values()) clearTimeout(timer);
-    for (const timer of completionToastExitTimers.values()) clearTimeout(timer);
-    completionToastTimers.clear();
-    completionToastExitTimers.clear();
+    clearTimeout(panelEntryTimer);
+    clearTimeout(panelExitTimer);
+    stopCountdown();
+    for (const item of completionToasts.values()) clearTimeout(item.exitTimer);
+    if (scrollFrame !== undefined) window.cancelAnimationFrame(scrollFrame);
     completionToasts.clear();
     sprite?.dispose();
     resize.disconnect();

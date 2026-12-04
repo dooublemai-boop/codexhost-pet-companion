@@ -1,5 +1,20 @@
 # 独立插件验收记录
 
+本轮于 2026-12-04 验收插件 1.0.15，`manifestVersion: 2`，稳定 ID 为 `pet-companion`。
+
+## 1.0.15 三阶黑曜石浮窗、卡内子会话树与 Desktop 0.34 同步
+
+- **全局四分区布局与三阶视觉重构**：右列锁定宠物舞台宽 `max(petSize, 228px)`，左列会话舞台与之保持 `15px` 呼吸缝（紧凑模式 `8px`）。会话按优先级分为焦点主卡（`296px`）、次级活跃轻卡（`278px`）与底部已完成聚合微胶囊（`236px`），日常左列总高约 `239px` 免滚动；隐藏原生滚动条并在溢出时启用 `38px` 顶底动态羽化与就位后淡入微提示；清洗 Windows/Unix 绝对路径标题，完整原标题保留在 `title` 与 `aria-label` 中。
+- **父卡内联子会话树与折耳完成喜报**：移除旧版 `28px` 子图标行和顶部孤立悬浮摘要框，改为父卡底部的 `26px` 微缩协作者轨与卡内竖线树形抽屉（跨轮询保持展开态，子会话独立维护已读进度）；完成喜报改为宠物正下方恒定 `72px` 高折耳卡槽，显示真实 Agent 图标、翠绿微标与悬停自动暂停的顶部倒计时光条，后层隐藏残字重影并支持页码点击/滚轮切换；统一 `170–280ms` 轻弹动效并补齐列表涟漪展开、200ms 跨缝防抖与中断反向恢复。
+- **CodexHost 0.34+ Desktop 扩展桥**：新增 `desktop/index.js`（官方 `manifest.desktop` `apiVersion: 1` 入口）与 `shared/desktop-sync.mjs`，在 CodexHost Desktop 中订阅 `api.threads.watchTree`、`api.sidebar.observeRows` 与 `api.threads.watchUnread`，将真实父子关系（`parentThreadId`）、树内运行中/等待中会话及其祖先补种、以及主窗口原生已读状态防抖同步到插件后端；已按 CodexHost `0.34.0` 原生 `vm.Script` 沙箱验证 `define` 调用与导出签名。*(已知宿主边界：`watchTree` 目前仅收录参与委派或交接的线程，未参与树结构的纯单条孤立会话在重装前已运行时仍需等待下一次宿主活动事件。)*
+- **自动化测试与浏览器/打包验收**：
+  - `npm test -- --reporter=dot`：**15 个文件、108 项测试全部通过**；全部修改模块通过 `node --check` 与 `git diff --check`。
+  - 真实 Chromium（`.work/preview-redesign-qa.mjs`）验证 9 个布局场景（`120 / 192 / 260px` 全要素同屏、子会话树展开、已完成清单展开、长列表滚动中段、右键偏好、收起态喜报、`360×420` 紧凑模式）与 8 张动效分帧，全部区域重叠面积 `0px²`，`pageErrors` 为空，`setHitRegions` 峰值 `4 / 16`。
+  - 重新生成并目视复核 4 张公开发布截图（`docs/screenshots/session-overview.png`、`session-overview-dark.png`、`window-preferences.png`、`market.jpg`），确认真实 Agent 图标、3D 科技屏水獭与水獭女仆展示完整无报错。
+  - `npm run package` 打包 `dist/pet-companion.zip` 与 `dist/pet-companion-1.0.15.zip`（含 `desktop/index.js` 共 50 个正式文件），经隔离 `HostExtensionManager` 导入、启用、状态检查与停用验证通过，`diagnostics: []`。
+
+---
+
 本轮于 2026-12-03 验收插件 1.0.13，`manifestVersion: 2`，稳定 ID 为 `pet-companion`。
 
 ## 1.0.13 桌面浮窗更新

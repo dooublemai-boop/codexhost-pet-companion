@@ -7,6 +7,7 @@ import { createWindowServer } from "./window-server.mjs";
 import { createSizePreview } from "./size-preview.mjs";
 import { DEFAULT_PET_KEY, isBuiltinPetKey } from "./builtin.mjs";
 import { parseSessionReadMarkers } from "../shared/session-visibility.mjs";
+import { mergeActivityWithDesktop, sanitizeDesktopSync } from "../shared/desktop-sync.mjs";
 
 const EMPTY_ACTIVITY = {
   epoch: "",
@@ -36,6 +37,7 @@ export async function activate(ctx) {
   const previews = new Map();
   let values = { ...defaults, ...(await ctx.readSettings()) };
   let activity = EMPTY_ACTIVITY;
+  let desktopSync = { parents: {}, nodes: {}, unread: {} };
   let job = null;
   let mutation = Promise.resolve();
   let windowError = "";
@@ -52,19 +54,23 @@ export async function activate(ctx) {
     const { manifest, licenses, ...publicPet } = pet;
     return publicPet;
   };
-  const nativeActivity = () => ({
-    ...activity,
-    notifications: activity.notifications.filter(
-      (item) => nativeSeen.epoch !== activity.epoch || item.revision > nativeSeen.revision,
-    ),
-  });
+  const mergedActivity = () => mergeActivityWithDesktop(activity, desktopSync);
+  const nativeActivity = () => {
+    const merged = mergedActivity();
+    return {
+      ...merged,
+      notifications: merged.notifications.filter(
+        (item) => nativeSeen.epoch !== merged.epoch || item.revision > nativeSeen.revision,
+      ),
+    };
+  };
   const snapshot = () => ({
     pets: library.list().map(describe),
     selected: describe(selected()),
     settings: { ...values, size: sizePreview?.state().size ?? values.size },
     sessionRead: [...parseSessionReadMarkers(values.sessionRead)],
     sizeState: sizePreview?.state(),
-    activity,
+    activity: mergedActivity(),
     job,
     windowError,
     capabilities: {
@@ -140,11 +146,12 @@ export async function activate(ctx) {
       settings: { ...values, size: sizePreview.state().size },
       sizeState: sizePreview.state(),
       activity: nativeActivity(),
+      desktopUnread: Object.entries(desktopSync.unread).filter(([, value]) => typeof value === "boolean"),
     }),
     sprite: async () =>
       selected() ? { mime: selected().mime, bytes: await library.sprite(selected().key) } : null,
     harness: async (id) => {
-      if (!(activity.sessions ?? []).some((session) => session.harness?.id === id)) return null;
+      if (!mergedActivity().sessions.some((session) => session.harness?.id === id)) return null;
       return (await ctx.harnesses?.describe(id)) ?? null;
     },
     action: async (input) => {
@@ -170,7 +177,7 @@ export async function activate(ctx) {
       } else if (input.type === "open") {
         if (
           input.threadId !== undefined &&
-          !(activity.sessions ?? []).some((item) => item.threadId === input.threadId)
+          !(mergedActivity().sessions ?? []).some((item) => item.threadId === input.threadId)
         )
           throw new Error("This session is no longer in the task summary");
         if (input.threadId !== undefined && ctx.windows.openSession) {
@@ -246,6 +253,11 @@ export async function activate(ctx) {
     }));
 
   ctx.handle("status", () => snapshot());
+  ctx.handle("syncDesktop", (input) => {
+    const clean = sanitizeDesktopSync(input);
+    desktopSync = clean.disconnect ? { parents: {}, nodes: {}, unread: {} } : clean;
+    return null;
+  });
   ctx.handle("acknowledge", acknowledge);
   ctx.handle("details", ({ key } = {}) => {
     const pet = library.get(key);

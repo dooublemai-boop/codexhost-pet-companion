@@ -17,7 +17,7 @@ async function collect(relative) {
     else if (entry.isFile()) await add(name);
   }
 }
-for (const directory of ["assets", "backend", "page", "shared", "web", "window", "vendor"])
+for (const directory of ["assets", "backend", "desktop", "page", "shared", "web", "window", "vendor"])
   await collect(directory);
 for (const name of [
   "manifest.json",
@@ -45,6 +45,7 @@ for (const name of [
   manifest.page.style,
   manifest.web.entry,
   manifest.backend.entry,
+  manifest.desktop?.script,
   manifest.icon,
   "vendor/png-wasm.mjs",
   "vendor/webp-wasm.mjs",
