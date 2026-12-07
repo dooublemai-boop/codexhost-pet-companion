@@ -48,6 +48,18 @@ describe("groupSessionFamilies", () => {
       { session: first, agents: [second] },
     ]);
   });
+
+  it("orders dispatched child sessions stably by delegatedAtMs ascending and keeps undated children after", () => {
+    const parent = session("parent");
+    const undated = session("undated", "parent");
+    const second = { ...session("second", "parent"), delegatedAtMs: 2000 };
+    const first = { ...session("first", "parent"), delegatedAtMs: 1000 };
+    const third = { ...session("third", "parent"), delegatedAtMs: 2000 };
+
+    expect(groupSessionFamilies([parent, undated, second, first, third])).toEqual([
+      { session: parent, agents: [first, second, third, undated] },
+    ]);
+  });
 });
 
 describe("floatingSessionTiers", () => {

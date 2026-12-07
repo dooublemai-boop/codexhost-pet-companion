@@ -5,7 +5,13 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { activate } from "../backend/index.mjs";
-import { extractDesktopReadIds, mergeActivityWithDesktop, sanitizeDesktopSync } from "../shared/desktop-sync.mjs";
+import { activate as activateWeb } from "../web/index.mjs";
+import {
+  combineClientSyncs,
+  extractDesktopReadIds,
+  mergeActivityWithDesktop,
+  sanitizeDesktopSync,
+} from "../shared/desktop-sync.mjs";
 import { groupSessionFamilies } from "../shared/session-families.mjs";
 import { floatingSessionTiers } from "../shared/session-visibility.mjs";
 
@@ -176,4 +182,264 @@ it("keeps seeded ancestor parents inside the 32-session cap and preserves nodes 
     }),
   }));
   cleanup();
+});
+
+it("preserves delegation timestamps across sync merge and isolates multiple client sources", () => {
+  const desktop = {
+    source: "desktop",
+    ...sanitizeDesktopSync({
+      parents: { childB: "root", childA: "root" },
+      delegations: { childB: { createdAtMs: 2000 }, childA: 1000, bad: -1 },
+      nodes: { root: { harnessId: "codex", status: "idle", archived: false, title: "Root" } },
+      unread: { root: false },
+    }),
+  };
+  const web = {
+    source: "web",
+    ...sanitizeDesktopSync({
+      parents: { childA: "root", childB: "root" },
+      delegations: { childA: { createdAtMs: 1000 } },
+      nodes: {
+        childA: { harnessId: "pi", harnessName: "Pi", status: "running", archived: false, updatedAtMs: 5000 },
+        childB: { harnessId: "codex", status: "running", archived: false, updatedAtMs: 9000 },
+      },
+      activeThreadId: "root",
+    }),
+  };
+  const combined = combineClientSyncs([desktop, web]);
+  expect(combined.delegations).toEqual({ childA: 1000, childB: 2000 });
+  expect(combined.unread).toEqual({ root: false });
+  expect(combined.activeThreadIds).toEqual(["root"]);
+  const merged = mergeActivityWithDesktop({ running: 0, waiting: 0, sessions: [], notifications: [] }, combined);
+  const families = groupSessionFamilies(merged.sessions);
+  expect(families[0].agents.map(({ threadId }) => threadId)).toEqual(["childA", "childB"]);
+});
+
+it("syncs Web watchTree + active session auto-read, exposes sessionRead in window state, and pushes SSE updates", async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), "web-sync-"));
+  cleanups.push(() => rm(directory, { recursive: true, force: true }));
+  const handlers = new Map();
+  let settings = {};
+  let url;
+  const close = await activate({
+    extensionDir: path.resolve("."),
+    dataDir: directory,
+    readSettings: async () => settings,
+    writeSettings: async (next) => {
+      settings = next;
+      return next;
+    },
+    activity: {
+      read: async () => ({
+        epoch: "ep-1",
+        revision: 5,
+        running: 0,
+        waiting: 0,
+        sessions: [
+          { threadId: "done-1", title: "Done Task", project: "demo", state: "completed", updatedAt: 10 },
+        ],
+        notifications: [{ threadId: "done-1", key: "k1", kind: "completed", revision: 5 }],
+      }),
+    },
+    harnesses: { describe: async (id) => ({ id, name: "Codex" }) },
+    windows: { available: true, open: async ({ url: value }) => { url = value; }, close: async () => {} },
+    handle: (name, handler) => handlers.set(name, handler),
+  });
+  cleanups.push(close);
+  await vi.waitFor(() => expect(url).toBeTruthy());
+
+  const abort = new AbortController();
+  cleanups.push(() => abort.abort());
+  const stream = await fetch(new URL("events", url), { signal: abort.signal });
+  const reader = stream.body.getReader();
+  await reader.read(); // initial size event
+  const nextEvent = reader.read();
+
+  // Web tab reports tree + currently viewed completed session.
+  await handlers.get("syncWeb")({
+    clientId: "tab-1",
+    parents: { worker: "done-1" },
+    delegations: { worker: 1234 },
+    nodes: {
+      "done-1": { harnessId: "codex", status: "idle", archived: false, title: "Done Task" },
+      worker: { harnessId: "pi", harnessName: "Pi", status: "running", archived: false, updatedAtMs: 2000 },
+    },
+    activeThreadId: "done-1",
+    focused: true,
+  });
+
+  const pushed = new TextDecoder().decode((await nextEvent).value);
+  expect(pushed).toContain('"type":"state"');
+
+  const winState = await (await fetch(new URL("state", url))).json();
+  expect(winState.sessionRead).toEqual([["done-1", { epoch: "ep-1", revision: 5 }]]);
+  expect(winState.activity.sessions).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ threadId: "worker", parentThreadId: "done-1", delegatedAtMs: 1234 }),
+    ]),
+  );
+
+  // Switching to another thread or disconnecting tab-1 keeps done-1 marked read.
+  await handlers.get("syncWeb")({ clientId: "tab-1", disconnect: true });
+  const afterDisconnect = await (await fetch(new URL("state", url))).json();
+  expect(afterDisconnect.sessionRead).toEqual([["done-1", { epoch: "ep-1", revision: 5 }]]);
+  expect(afterDisconnect.activity.sessions.map(({ threadId }) => threadId)).toEqual(["done-1"]);
+  abort.abort();
+});
+
+it("routes floating-window open to Desktop api.navigate.openThread when connected and falls back to showHost on failure", async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), "desktop-nav-"));
+  cleanups.push(() => rm(directory, { recursive: true, force: true }));
+  const handlers = new Map();
+  let url;
+  const showHost = vi.fn(async () => {});
+  const close = await activate({
+    extensionDir: path.resolve("."),
+    dataDir: directory,
+    readSettings: async () => ({}),
+    writeSettings: async (next) => next,
+    activity: {
+      read: async () => ({
+        epoch: "ep-nav",
+        revision: 1,
+        running: 1,
+        waiting: 0,
+        sessions: [{ threadId: "t-desk", title: "Task", project: "p", state: "running", updatedAt: 1 }],
+        notifications: [],
+      }),
+    },
+    windows: {
+      available: true,
+      open: async ({ url: value }) => { url = value; },
+      close: async () => {},
+      showHost,
+    },
+    handle: (name, handler) => handlers.set(name, handler),
+  });
+  cleanups.push(close);
+  await vi.waitFor(() => expect(url).toBeTruthy());
+
+  // Desktop declares navigation capability.
+  await handlers.get("syncDesktop")({
+    parents: {},
+    nodes: {},
+    unread: {},
+    canNavigate: true,
+    focused: true,
+  });
+
+  // Case 1: Desktop polls and successfully handles openThread -> showHost is NOT called.
+  const openPromise = fetch(new URL("action", url), {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ type: "open", threadId: "t-desk" }),
+  });
+  let req;
+  await vi.waitFor(async () => {
+    req = await handlers.get("pollOpen")({ afterId: 0 });
+    expect(req).toMatchObject({ threadId: "t-desk" });
+  });
+  await handlers.get("ackOpen")({ id: req.id, ok: true });
+  expect((await openPromise).status).toBe(204);
+  expect(showHost).not.toHaveBeenCalled();
+
+  // Case 2: Desktop reports open failure -> gracefully falls back to showHost.
+  const fallbackPromise = fetch(new URL("action", url), {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ type: "open", threadId: "t-desk" }),
+  });
+  let req2;
+  await vi.waitFor(async () => {
+    req2 = await handlers.get("pollOpen")({ afterId: req.id });
+    expect(req2).toMatchObject({ threadId: "t-desk" });
+  });
+  await handlers.get("ackOpen")({ id: req2.id, ok: false });
+  expect((await fallbackPromise).status).toBe(204);
+  expect(showHost).toHaveBeenCalledWith("/?session=t-desk");
+});
+
+it("wires Desktop openThread polling and Web watchTree/session bridge cleanly with zero leaked timers", async () => {
+  vi.useFakeTimers();
+  const script = await readFile("desktop/index.js", "utf8");
+  const define = vi.fn((extension) => extension);
+  const openThread = vi.fn(async () => {});
+  const invoke = vi.fn(async (method) => {
+    if (method === "pollOpen") return { id: 7, threadId: "desk-thread" };
+    return null;
+  });
+  let tree;
+  runInNewContext(script, { define, setTimeout, clearTimeout });
+  const stopDesktop = define.mock.calls[0][0].activate({
+    backend: { invoke },
+    navigate: { openThread },
+    threads: { watchTree(cb) { tree = cb; return () => {}; } },
+  });
+  tree({
+    parents: { c1: "p1" },
+    delegations: { c1: { createdAtMs: 4321 } },
+    nodes: {
+      p1: { harnessId: "codex", status: "idle", archived: false },
+      c1: { harnessId: "codex", status: "running", archived: false },
+    },
+  });
+  await vi.advanceTimersByTimeAsync(700);
+  await Promise.resolve();
+  expect(invoke).toHaveBeenCalledWith(
+    "syncDesktop",
+    expect.objectContaining({
+      parents: { c1: "p1" },
+      delegations: { c1: 4321 },
+      canNavigate: true,
+    }),
+  );
+  expect(openThread).toHaveBeenCalledWith("desk-thread");
+  expect(invoke).toHaveBeenCalledWith("ackOpen", { id: 7, ok: true });
+  stopDesktop();
+  expect(invoke).toHaveBeenLastCalledWith("syncDesktop", { disconnect: true });
+  expect(vi.getTimerCount()).toBe(0);
+
+  // Web bridge works even without tabIcon, forwards tree + active session, and cleans up.
+  const webInvoke = vi.fn(async () => null);
+  let webTree;
+  let webSession;
+  const offTree = vi.fn();
+  const offSession = vi.fn();
+  const stopWeb = activateWeb({
+    backend: { invoke: webInvoke },
+    threads: { watchTree(cb) { webTree = cb; return offTree; } },
+    session: {
+      getActive: () => ({ id: "active-1", isBlank: false }),
+      onChange(cb) { webSession = cb; return offSession; },
+    },
+    harnesses: { describe: () => ({ name: "Codex" }) },
+  });
+  webTree({
+    parents: { child: "active-1" },
+    delegations: { child: { createdAtMs: 999 } },
+    nodes: {
+      "active-1": { harnessId: "codex", status: "idle", archived: false, title: "Main" },
+      child: { harnessId: "codex", status: "running", archived: false },
+    },
+  });
+  await vi.advanceTimersByTimeAsync(120);
+  expect(webInvoke).toHaveBeenCalledWith(
+    "syncWeb",
+    expect.objectContaining({
+      parents: { child: "active-1" },
+      delegations: { child: 999 },
+      activeThreadId: "active-1",
+    }),
+  );
+  webSession({ id: "active-2", isBlank: false });
+  await vi.advanceTimersByTimeAsync(120);
+  expect(webInvoke).toHaveBeenLastCalledWith(
+    "syncWeb",
+    expect.objectContaining({ activeThreadId: "active-2" }),
+  );
+  stopWeb();
+  expect(offTree).toHaveBeenCalledTimes(1);
+  expect(offSession).toHaveBeenCalledTimes(1);
+  expect(webInvoke).toHaveBeenLastCalledWith("syncWeb", expect.objectContaining({ disconnect: true }));
+  expect(vi.getTimerCount()).toBe(0);
 });

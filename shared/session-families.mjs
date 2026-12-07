@@ -43,6 +43,19 @@ export function groupSessionFamilies(sessions) {
     if (session.threadId !== root.threadId) family.agents.push(session);
   }
 
+  for (const family of families.values()) {
+    if (!family.agents.some((agent) => Number.isFinite(agent.delegatedAtMs))) continue;
+    family.agents.sort((left, right) => {
+      const leftHas = Number.isFinite(left.delegatedAtMs);
+      const rightHas = Number.isFinite(right.delegatedAtMs);
+      if (leftHas && rightHas && left.delegatedAtMs !== right.delegatedAtMs) {
+        return left.delegatedAtMs - right.delegatedAtMs;
+      }
+      if (leftHas !== rightHas) return leftHas ? -1 : 1;
+      return order.get(left.threadId) - order.get(right.threadId);
+    });
+  }
+
   return sessions.filter((session) => families.get(session.threadId)?.session === session)
     .map((session) => families.get(session.threadId));
 }

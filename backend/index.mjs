@@ -6,8 +6,12 @@ import { imageInfo } from "./archive.mjs";
 import { createWindowServer } from "./window-server.mjs";
 import { createSizePreview } from "./size-preview.mjs";
 import { DEFAULT_PET_KEY, isBuiltinPetKey } from "./builtin.mjs";
-import { parseSessionReadMarkers } from "../shared/session-visibility.mjs";
-import { mergeActivityWithDesktop, sanitizeDesktopSync } from "../shared/desktop-sync.mjs";
+import { parseSessionReadMarkers, sessionReadThrough } from "../shared/session-visibility.mjs";
+import {
+  combineClientSyncs,
+  mergeActivityWithDesktop,
+  sanitizeDesktopSync,
+} from "../shared/desktop-sync.mjs";
 
 const EMPTY_ACTIVITY = {
   epoch: "",
@@ -37,7 +41,7 @@ export async function activate(ctx) {
   const previews = new Map();
   let values = { ...defaults, ...(await ctx.readSettings()) };
   let activity = EMPTY_ACTIVITY;
-  let desktopSync = { parents: {}, nodes: {}, unread: {} };
+  const syncSources = new Map();
   let job = null;
   let mutation = Promise.resolve();
   let windowError = "";
@@ -48,13 +52,17 @@ export async function activate(ctx) {
   let windowServer;
   let sizePreview;
   let closed = false;
+  let lastWindowStateKey = "";
+  let openSeq = 0;
+  let pendingOpen = null;
   const selected = () => library.get(values.selectedKey) ?? library.get(DEFAULT_PET_KEY);
   const describe = (pet) => {
     if (!pet) return null;
     const { manifest, licenses, ...publicPet } = pet;
     return publicPet;
   };
-  const mergedActivity = () => mergeActivityWithDesktop(activity, desktopSync);
+  const combinedSync = () => combineClientSyncs(syncSources.values());
+  const mergedActivity = () => mergeActivityWithDesktop(activity, combinedSync());
   const nativeActivity = () => {
     const merged = mergedActivity();
     return {
@@ -63,6 +71,114 @@ export async function activate(ctx) {
         (item) => nativeSeen.epoch !== merged.epoch || item.revision > nativeSeen.revision,
       ),
     };
+  };
+  const windowState = () => {
+    const sync = combinedSync();
+    return {
+      selected: describe(selected()),
+      settings: { ...values, size: sizePreview?.state().size ?? values.size },
+      sessionRead: [...parseSessionReadMarkers(values.sessionRead)],
+      sizeState: sizePreview?.state(),
+      activity: nativeActivity(),
+      desktopUnread: Object.entries(sync.unread).filter(([, value]) => typeof value === "boolean"),
+    };
+  };
+  const publishStateUpdate = () => {
+    if (closed || !windowServer) return;
+    const current = windowState();
+    const key = JSON.stringify({
+      selected: current.selected?.digest ?? "",
+      settings: {
+        desktopVisible: current.settings.desktopVisible,
+        faviconNotifications: current.settings.faviconNotifications,
+        hoverExpand: current.settings.hoverExpand,
+        completionPopup: current.settings.completionPopup,
+        showStatus: current.settings.showStatus,
+        lockPosition: current.settings.lockPosition,
+        size: values.size,
+      },
+      sessionRead: current.sessionRead,
+      activity: current.activity,
+      desktopUnread: current.desktopUnread,
+    });
+    if (key === lastWindowStateKey) return;
+    lastWindowStateKey = key;
+    windowServer.publish({ type: "state" });
+  };
+  const settlePendingOpen = (ok) => {
+    const current = pendingOpen;
+    if (!current) return;
+    pendingOpen = null;
+    clearTimeout(current.timer);
+    current.resolve(ok);
+  };
+  const shouldRouteOpenToDesktop = () => {
+    const desktop = syncSources.get("desktop");
+    if (!desktop?.canNavigate) return false;
+    if (desktop.focused) return true;
+    const hasFocusedWeb = [...syncSources.values()].some(
+      (entry) => entry.source === "web" && entry.focused === true,
+    );
+    return !hasFocusedWeb;
+  };
+  const requestDesktopOpen = (threadId, timeoutMs = 1500) => {
+    settlePendingOpen(false);
+    return new Promise((resolve) => {
+      const id = ++openSeq;
+      const openTimer = setTimeout(() => {
+        if (pendingOpen?.id !== id) return;
+        pendingOpen = null;
+        resolve(false);
+      }, timeoutMs);
+      openTimer.unref?.();
+      pendingOpen = { id, threadId, expiresAt: Date.now() + 15_000, timer: openTimer, resolve };
+    });
+  };
+  const markSessionRead = async (threadId, readThrough) => {
+    if (
+      !threadId ||
+      !readThrough ||
+      readThrough.epoch !== activity.epoch ||
+      !Number.isSafeInteger(readThrough.revision) ||
+      readThrough.revision < 0 ||
+      readThrough.revision > activity.revision
+    ) {
+      return;
+    }
+    const existingLocal = parseSessionReadMarkers(values.sessionRead).get(threadId);
+    if (existingLocal?.epoch === readThrough.epoch && existingLocal.revision >= readThrough.revision) {
+      return;
+    }
+    await serialize(async () => {
+      if (closed || activity.epoch !== readThrough.epoch) return;
+      const current = await ctx.readSettings();
+      const markers = parseSessionReadMarkers(current.sessionRead);
+      const existing = markers.get(threadId);
+      const nextRevision =
+        existing?.epoch === readThrough.epoch
+          ? Math.max(existing.revision, readThrough.revision)
+          : readThrough.revision;
+      if (existing?.epoch === readThrough.epoch && existing.revision >= nextRevision) return;
+      markers.delete(threadId);
+      markers.set(threadId, { epoch: readThrough.epoch, revision: nextRevision });
+      values = await ctx.writeSettings({
+        ...current,
+        sessionRead: [...markers].slice(-256),
+      });
+    });
+    publishStateUpdate();
+  };
+  const syncActiveWebReads = async () => {
+    if (closed || !activity.epoch) return;
+    const activeIds = combinedSync().activeThreadIds ?? [];
+    if (!activeIds.length) return;
+    const merged = mergedActivity();
+    for (const threadId of activeIds) {
+      const session = merged.sessions.find((item) => item.threadId === threadId);
+      if (session?.state === "waiting") continue;
+      const readThrough = sessionReadThrough(activity, threadId);
+      if (readThrough.revision > 0) await markSessionRead(threadId, readThrough);
+    }
   };
   const snapshot = () => ({
     pets: library.list().map(describe),
@@ -95,6 +211,7 @@ export async function activate(ctx) {
         input.revision,
       ),
     };
+    publishStateUpdate();
     return null;
   };
   const serialize = (run) => {
@@ -133,6 +250,7 @@ export async function activate(ctx) {
       }
       values = await ctx.writeSettings(next);
       if (Object.hasOwn(change, "size")) sizePreview.committed();
+      publishStateUpdate();
       return snapshot();
     });
   sizePreview = createSizePreview({
@@ -141,13 +259,7 @@ export async function activate(ctx) {
   });
   windowServer = await createWindowServer({
     extensionDir: ctx.extensionDir,
-    state: () => ({
-      selected: describe(selected()),
-      settings: { ...values, size: sizePreview.state().size },
-      sizeState: sizePreview.state(),
-      activity: nativeActivity(),
-      desktopUnread: Object.entries(desktopSync.unread).filter(([, value]) => typeof value === "boolean"),
-    }),
+    state: () => windowState(),
     sprite: async () =>
       selected() ? { mime: selected().mime, bytes: await library.sprite(selected().key) } : null,
     harness: async (id) => {
@@ -180,41 +292,21 @@ export async function activate(ctx) {
           !(mergedActivity().sessions ?? []).some((item) => item.threadId === input.threadId)
         )
           throw new Error("This session is no longer in the task summary");
-        if (input.threadId !== undefined && ctx.windows.openSession) {
+        if (input.threadId !== undefined && ctx.windows?.openSession) {
           await ctx.windows.openSession(input.threadId);
         } else {
-          if (!ctx.windows?.showHost) throw new Error("Update CodexHost to open its main window");
-          await ctx.windows.showHost(
-            input.threadId === undefined ? "/" : `/?session=${encodeURIComponent(input.threadId)}`,
-          );
+          let openedByDesktop = false;
+          if (input.threadId !== undefined && shouldRouteOpenToDesktop()) {
+            openedByDesktop = await requestDesktopOpen(input.threadId);
+          }
+          if (!openedByDesktop) {
+            if (!ctx.windows?.showHost) throw new Error("Update CodexHost to open its main window");
+            await ctx.windows.showHost(
+              input.threadId === undefined ? "/" : `/?session=${encodeURIComponent(input.threadId)}`,
+            );
+          }
         }
-        const readThrough = input.readThrough;
-        if (
-          input.threadId !== undefined &&
-          readThrough?.epoch === activity.epoch &&
-          Number.isSafeInteger(readThrough.revision) &&
-          readThrough.revision >= 0 &&
-          readThrough.revision <= activity.revision
-        ) {
-          await serialize(async () => {
-            if (activity.epoch !== readThrough.epoch) return;
-            const current = await ctx.readSettings();
-            const markers = parseSessionReadMarkers(current.sessionRead);
-            const existing = markers.get(input.threadId);
-            markers.delete(input.threadId);
-            markers.set(input.threadId, {
-              epoch: readThrough.epoch,
-              revision:
-                existing?.epoch === readThrough.epoch
-                  ? Math.max(existing.revision, readThrough.revision)
-                  : readThrough.revision,
-            });
-            values = await ctx.writeSettings({
-              ...current,
-              sessionRead: [...markers].slice(-256),
-            });
-          });
-        }
+        if (input.threadId !== undefined) await markSessionRead(input.threadId, input.readThrough);
       } else throw new Error("Unknown window action");
     },
   });
@@ -227,6 +319,9 @@ export async function activate(ctx) {
       });
       activity = await ctx.activity.read();
       if (closed) return;
+      await syncActiveWebReads();
+      if (closed) return;
+      publishStateUpdate();
       if (!values.desktopVisible || !selected()) {
         await ctx.windows?.close();
         windowError = "";
@@ -255,7 +350,42 @@ export async function activate(ctx) {
   ctx.handle("status", () => snapshot());
   ctx.handle("syncDesktop", (input) => {
     const clean = sanitizeDesktopSync(input);
-    desktopSync = clean.disconnect ? { parents: {}, nodes: {}, unread: {} } : clean;
+    if (clean.disconnect) {
+      syncSources.delete("desktop");
+      settlePendingOpen(false);
+    } else {
+      syncSources.set("desktop", { ...clean, source: "desktop" });
+    }
+    publishStateUpdate();
+    return null;
+  });
+  ctx.handle("syncWeb", async (input) => {
+    const rawId =
+      input && typeof input === "object" && typeof input.clientId === "string"
+        ? input.clientId.trim().slice(0, 128)
+        : "default";
+    const key = `web:${rawId || "default"}`;
+    const clean = sanitizeDesktopSync(input);
+    if (clean.disconnect) {
+      syncSources.delete(key);
+    } else {
+      if (!syncSources.has(key)) {
+        const webKeys = [...syncSources.keys()].filter((item) => item.startsWith("web:"));
+        if (webKeys.length >= 16) syncSources.delete(webKeys[0]);
+      }
+      syncSources.set(key, { ...clean, source: "web" });
+    }
+    await syncActiveWebReads();
+    publishStateUpdate();
+    return null;
+  });
+  ctx.handle("pollOpen", ({ afterId = 0 } = {}) => {
+    if (!pendingOpen || Date.now() >= pendingOpen.expiresAt) return null;
+    if (Number.isSafeInteger(afterId) && pendingOpen.id <= afterId) return null;
+    return { id: pendingOpen.id, threadId: pendingOpen.threadId };
+  });
+  ctx.handle("ackOpen", ({ id, ok } = {}) => {
+    if (pendingOpen && pendingOpen.id === id) settlePendingOpen(ok === true);
     return null;
   });
   ctx.handle("acknowledge", acknowledge);
@@ -362,6 +492,7 @@ export async function activate(ctx) {
   void refresh().catch(() => undefined);
   return async () => {
     closed = true;
+    settlePendingOpen(false);
     controller.abort();
     clearTimeout(timer);
     sizePreview.dispose();

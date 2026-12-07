@@ -1,6 +1,6 @@
 # Pet Companion · 宠物伙伴
 
-## 1.0.15 · 三阶黑曜石浮窗、卡内子会话树与 Desktop 原生同步
+## 1.0.16 · 双端线程树同步、浮窗实时推送与官方 Desktop 直达跳转
 
 ![水獭女仆与三阶黑曜石任务浮窗](docs/screenshots/session-overview.png)
 
@@ -10,7 +10,7 @@
 - **父卡内联子会话树**：委派出的子会话不再单独占满大卡。父卡底部以微缩协作者轨汇总子会话图标与关键状态，点击即可在父卡内部平滑推开带竖向引导线的 `26px` 树形细目抽屉，直达任意子会话。
 - **恒定高度折耳完成喜报**：宠物正下方专属喜报槽展示真实 Agent 图标、翠绿微标与悬停自动暂停的顶部倒计时光条；最多 3 张干净折耳叠放（杜绝后层残字重影），支持点击页码或滚轮切换，并可在浮窗偏好中开关。
 - **轻量化状态微胶囊 & 统一轻弹动效**：宠物头顶显示被动中文单行状态微胶囊（列表展开时柔和压暗）；列表支持错峰涟漪展开、跨缝宽限与反向回吸收起，完成通知触发左列对应卡片微光呼应。
-- **CodexHost 0.34+ 桌面原生同步**：新增官方 `desktop` 扩展入口，桥接 `api.threads.watchTree` 与 `api.threads.watchUnread`，打通真实父子会话归组、重装后即时补种树内活跃会话以及主窗口已读状态同步。
+- **CodexHost 0.34+ 双端原生同步 & 实时推送**：同时打通官方 Desktop（`watchTree`、`watchUnread`、`navigate.openThread`）与 Web / 独立 Desktop Shell（`watchTree`、`session.onChange`），支持子会话按 `delegations.createdAtMs` 委派顺序稳定展示、主窗口切入会话自动消已读、官方 Desktop 从浮窗直达目标会话，以及浮窗 SSE 实时状态推送。
 - **Web 通知 & 宠物库**：Web 收到未读通知时替换当前可见标签页图标；支持浏览 [Codex Pets](https://codex-pets.net/)、[Petdex](https://petdex.dev/) 和 [CodexPets.net](https://codexpets.net/gallery)，下载保留作者与许可证信息。
 
 ## 当前界面
@@ -49,14 +49,14 @@ npm run package
 
 ## English
 
-Pet Companion **1.0.15** is a standalone `manifestVersion: 2` CodexHost extension featuring the expressive **Otter Maid** and the **3D cyan-screen CodexHost Otter** as offline built-in companions.
+Pet Companion **1.0.16** is a standalone `manifestVersion: 2` CodexHost extension featuring the expressive **Otter Maid** and the **3D cyan-screen CodexHost Otter** as offline built-in companions.
 
 ![Otter Maid with the tiered obsidian floating task stage](docs/screenshots/session-overview.png)
 
 - **Three-tier obsidian floating window**: Strict four-zone non-overlapping layout across `120–260px` pet sizes and `360×420` compact windows. Promotes the top active parent session into a spacious Hero card, streamlines secondary running tasks into slimmer rows, and folds completed unread items into a quiet bottom summary capsule—keeping everyday views airy and scroll-free, with hidden native scrollbars and dynamic edge fades when overflow occurs.
 - **Inline sub-agent tree drawer**: Dispatched child sessions stay inside their parent card via a compact collaborator micro-rail and an inline `26px` hairline-guided tree drawer instead of taking up full-size cards.
 - **Folded completion dock & unified spring motion**: Constant-height completion dock below the pet with real Agent icons, hover-pausing countdown bar, clean folded bottom edges for up to 3 cards, and click/wheel cycling; paired with staggered ripple expand/collapse and a single-line passive status capsule above the pet.
-- **CodexHost 0.34+ Desktop sync**: Adds an official `desktop` extension bridge (`desktop/index.js`) subscribing to `api.threads.watchTree` and `api.threads.watchUnread` for real parent/child grouping, immediate seeding of in-tree active sessions after reload, and main-window read synchronization.
+- **CodexHost 0.34+ Desktop & Web sync + live SSE push**: Bridges both Desktop (`watchTree`, `watchUnread`, `navigate.openThread`) and Web / standalone Desktop Shell (`watchTree`, `session.onChange`) for stable delegation-ordered sub-agent trees, automatic read clearing when viewing sessions, direct Desktop thread navigation from the floating window, and immediate SSE state updates.
 - **Web notifications & pet markets**: Updates the visible CodexHost Web tab favicon on unread notifications, and browses Codex Pets, Petdex, and CodexPets.net with retained author and license metadata.
 
 Import `pet-companion.zip` in **Desktop → Settings → Plugins → Import** or **Web → Plugins → Plugin Center → Import**. Requires a Host with [#1332](https://github.com/BytePioneer-AI/codex-host/pull/1332) extension services (and CodexHost 0.34+ for Desktop thread-tree and native unread sync). See [third-party notices](THIRD-PARTY-NOTICES.md) and [validation notes](docs/validation.md).

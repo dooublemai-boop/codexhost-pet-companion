@@ -4,19 +4,29 @@
   define({
     activate(api) {
       if (!api?.backend?.invoke) return () => {};
+      const canNavigate = typeof api.navigate?.openThread === "function";
       let stopped = false;
       let treeUnsubscribe;
       let rowsUnsubscribe;
       let unreadUnsubscribe;
       let syncTimer;
       let unreadTimer;
+      let openPollTimer;
+      let openPolling = false;
+      let lastOpenId = 0;
       let lastFingerprint = "";
       let parents = {};
+      let delegations = {};
       let nodes = {};
       let unread = {};
       let localIds = [];
       let trackedIds = [];
       const harnessNames = new Map();
+      const isFocused = () =>
+        typeof document !== "undefined" &&
+        document.visibilityState !== "hidden" &&
+        typeof document.hasFocus === "function" &&
+        document.hasFocus();
       const dispose = (subscription) => {
         try {
           if (typeof subscription === "function") subscription();
@@ -36,7 +46,14 @@
         syncTimer = setTimeout(() => {
           syncTimer = undefined;
           if (stopped) return;
-          const payload = { parents, nodes, unread };
+          const payload = {
+            parents,
+            ...(Object.keys(delegations).length ? { delegations } : {}),
+            nodes,
+            unread,
+            ...(canNavigate ? { canNavigate: true } : {}),
+            ...(isFocused() ? { focused: true } : {}),
+          };
           let fingerprint;
           try { fingerprint = JSON.stringify(payload); } catch { return; }
           if (fingerprint === lastFingerprint) return;
@@ -47,6 +64,40 @@
             } else lastFingerprint = fingerprint;
           } catch { /* Retry after the next Desktop change. */ }
         }, 100);
+      };
+      const scheduleOpenPoll = () => {
+        if (stopped || !canNavigate) return;
+        clearTimeout(openPollTimer);
+        openPollTimer = setTimeout(() => {
+          openPollTimer = undefined;
+          if (stopped || openPolling) return;
+          openPolling = true;
+          Promise.resolve()
+            .then(() => api.backend.invoke("pollOpen", { afterId: lastOpenId }))
+            .then(async (request) => {
+              if (
+                stopped ||
+                !request ||
+                typeof request !== "object" ||
+                !Number.isSafeInteger(request.id) ||
+                request.id <= lastOpenId ||
+                typeof request.threadId !== "string" ||
+                !request.threadId
+              ) return;
+              lastOpenId = request.id;
+              let ok = false;
+              try {
+                await api.navigate.openThread(request.threadId);
+                ok = true;
+              } catch { /* Fall back to Host window navigation when Desktop fails. */ }
+              if (!stopped) invoke("ackOpen", { id: request.id, ok });
+            })
+            .catch(() => {})
+            .finally(() => {
+              openPolling = false;
+              if (!stopped) scheduleOpenPoll();
+            });
+        }, 600);
       };
       const scheduleUnread = () => {
         if (stopped) return;
@@ -89,6 +140,7 @@
         try {
           if (stopped || !snapshot || typeof snapshot !== "object") return;
           const incomingParents = snapshot.parents && typeof snapshot.parents === "object" ? snapshot.parents : {};
+          const incomingDelegations = snapshot.delegations && typeof snapshot.delegations === "object" ? snapshot.delegations : {};
           const incomingNodes = snapshot.nodes && typeof snapshot.nodes === "object" ? snapshot.nodes : {};
           const selected = new Set();
           const active = Object.entries(incomingNodes)
@@ -162,12 +214,31 @@
               nextParents[id] = parent;
             }
           }
+          const nextDelegations = {};
+          for (const [id, entry] of Object.entries(incomingDelegations)) {
+            if (Object.keys(nextDelegations).length >= 512) break;
+            if (!Object.hasOwn(nextParents, id)) continue;
+            const createdAtMs = entry && typeof entry === "object" ? entry.createdAtMs : entry;
+            if (Number.isSafeInteger(createdAtMs) && createdAtMs >= 0) nextDelegations[id] = createdAtMs;
+          }
           parents = nextParents;
+          delegations = nextDelegations;
           nodes = nextNodes;
           updateTracked();
           scheduleSync();
         } catch { /* Never leak errors into the host's extension circuit breaker. */ }
       };
+      const handleFocusChange = () => {
+        if (!stopped && canNavigate) scheduleSync();
+      };
+      if (canNavigate && typeof window !== "undefined" && typeof window.addEventListener === "function") {
+        window.addEventListener("focus", handleFocusChange);
+        window.addEventListener("blur", handleFocusChange);
+      }
+      if (canNavigate) {
+        scheduleSync();
+        scheduleOpenPoll();
+      }
       try {
         if (typeof api.threads?.watchTree === "function")
           treeUnsubscribe = api.threads.watchTree(handleTree);
@@ -196,6 +267,11 @@
         stopped = true;
         clearTimeout(syncTimer);
         clearTimeout(unreadTimer);
+        clearTimeout(openPollTimer);
+        if (canNavigate && typeof window !== "undefined" && typeof window.removeEventListener === "function") {
+          window.removeEventListener("focus", handleFocusChange);
+          window.removeEventListener("blur", handleFocusChange);
+        }
         dispose(treeUnsubscribe);
         dispose(rowsUnsubscribe);
         dispose(unreadUnsubscribe);

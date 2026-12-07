@@ -52,7 +52,7 @@ const signal = controller.signal;
 const renderHarnessIcon = createHarnessIcons(signal, message("unknownAgent"));
 const on = (selector, type, listener) =>
   query(selector).addEventListener(type, listener, { signal });
-let sprite, identity, snapshot, refreshing, poll, hoverTimer, leaveTimer, feedbackTimer, dragStart;
+let sprite, identity, snapshot, refreshing, refreshQueued = false, poll, hoverTimer, leaveTimer, feedbackTimer, dragStart;
 const completionDuration = 4800;
 const exitDuration = 170;
 const toast = query(".completion-toast");
@@ -599,6 +599,10 @@ if (sizeEvents) {
     try {
       const update = JSON.parse(event.data);
       if (update.type === "size") sizeSlider.accept(update);
+      else if (update.type === "state") {
+        if (refreshing) refreshQueued = true;
+        else void refresh();
+      }
     } catch {
       return;
     }
@@ -893,6 +897,10 @@ const refresh = () =>
     }
   })().finally(() => {
     refreshing = undefined;
+    if (refreshQueued && !stopped) {
+      refreshQueued = false;
+      void refresh();
+    }
   }));
 const tick = async () => {
   await refresh();
