@@ -1,3 +1,5 @@
+import { fetchThroughProxy, marketProxy } from "./proxy.mjs";
+
 const origins = new Set([
   "https://codex-pets.net",
   "https://codexpets.net",
@@ -15,18 +17,26 @@ export function marketUrl(value, base) {
   return url.href;
 }
 
-export async function download(value, { limit = 2 * 1024 * 1024, signal, timeoutMs = 6000 } = {}) {
+// Search and preview run inside a CodexHost RPC with a 10-second deadline.
+export async function download(value, {
+  limit = 2 * 1024 * 1024, signal, timeoutMs = 6_000, proxy,
+} = {}) {
   let url = marketUrl(value);
   const timeout = AbortSignal.timeout(timeoutMs);
   const combined = signal ? AbortSignal.any([timeout, signal]) : timeout;
+  const headers = {
+    "user-agent": "CodexHost-Pet-Companion/1.0",
+    accept: "application/json,image/*,application/zip",
+  };
   for (let redirects = 0; redirects <= 4; redirects++) {
-    const response = await fetch(url, {
-      redirect: "manual",
-      signal: combined,
-      headers: {
-        "user-agent": "CodexHost-Pet-Companion/1.0",
-        accept: "application/json,image/*,application/zip",
-      },
+    combined.throwIfAborted();
+    const route = marketProxy(url, proxy);
+    const response = await (route
+      ? fetchThroughProxy(url, route, { signal: combined, headers })
+      : fetch(url, { redirect: "manual", signal: combined, headers })
+    ).catch((error) => {
+      if (timeout.aborted) throw new Error("Market request timed out");
+      throw error;
     });
     if (response.status >= 300 && response.status < 400) {
       await response.body?.cancel();

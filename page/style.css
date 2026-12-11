@@ -346,6 +346,36 @@ footer > div {
   justify-content: flex-start;
   margin-top: 18px;
 }
+.import-tools,
+.proxy-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 12px;
+}
+.market-proxy {
+  margin-top: 12px;
+}
+.market-proxy summary {
+  cursor: pointer;
+  width: fit-content;
+}
+.proxy-form {
+  margin-bottom: 6px;
+}
+.proxy-address {
+  flex: 1 1 220px;
+  max-width: 410px;
+}
+.pet-app :is(.import-message, .proxy-message) {
+  margin-top: 8px;
+  color: var(--cx-page-text-muted, #6c7e74);
+}
+:is(.import-message, .proxy-message)[data-error="true"] {
+  color: var(--cx-page-danger, #b74b47);
+}
+.proxy-address,
 .market-tools input,
 .market-tools select {
   border: 1px solid var(--cx-page-border, #dce4da);

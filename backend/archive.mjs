@@ -2,8 +2,11 @@ import { crc32, inflateRaw } from "node:zlib";
 import { promisify } from "node:util";
 import { validateImage } from "./decode.mjs";
 
+import {
+  isPetPackageFile, PET_FILE_COUNT_LIMIT, PET_FILE_LIMIT, PET_PACKAGE_LIMIT,
+} from "../shared/pet-package.mjs";
+
 const inflate = promisify(inflateRaw);
-const LIMIT = 16 * 1024 * 1024;
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 const check = (condition, message) => {
   if (!condition) throw new Error(`Invalid pet package: ${message}`);
@@ -65,7 +68,7 @@ function safePath(value) {
 }
 
 export async function readPetArchive(zip) {
-  check(Buffer.isBuffer(zip) && zip.length >= 22 && zip.length <= LIMIT, "archive size");
+  check(Buffer.isBuffer(zip) && zip.length >= 22 && zip.length <= PET_PACKAGE_LIMIT, "archive size");
   let end = zip.length - 22;
   const earliest = Math.max(0, end - 65535);
   while (
@@ -83,7 +86,7 @@ export async function readPetArchive(zip) {
     "multi-disk ZIP",
   );
   check(
-    count > 0 && count <= 256 && directory + zip.readUInt32LE(end + 12) === end,
+    count > 0 && count <= PET_FILE_COUNT_LIMIT && directory + zip.readUInt32LE(end + 12) === end,
     "ZIP directory bounds",
   );
   let offset = directory;
@@ -127,23 +130,18 @@ export async function readPetArchive(zip) {
     );
     const start = local + 30 + nameSize + zip.readUInt16LE(local + 28);
     check(
-      start + compressed <= directory && size <= 8 * 1024 * 1024 && (!isDirectory || size === 0),
+      start + compressed <= directory && size <= PET_FILE_LIMIT && (!isDirectory || size === 0),
       "entry size",
     );
     total += size;
-    check(total <= LIMIT, "unpacked size");
+    check(total <= PET_PACKAGE_LIMIT, "unpacked size");
     if (!isDirectory) entries.push({ name, checksum, size, method, start, compressed });
     offset = next;
   }
   check(offset === end, "directory length");
   const files = new Map();
   for (const entry of entries) {
-    if (
-      !/(?:\.json|\.png|\.webp|\.txt|\.md|(?:^|\/)(?:licen[cs]e|copying|notice)(?:\.[^/]+)?)$/iu.test(
-        entry.name,
-      )
-    )
-      continue;
+    if (!isPetPackageFile(entry.name)) continue;
     const input = zip.subarray(entry.start, entry.start + entry.compressed);
     const bytes =
       entry.method === 0
@@ -152,12 +150,34 @@ export async function readPetArchive(zip) {
     check(bytes.length === entry.size && crc32(bytes) === entry.checksum, "CRC or size mismatch");
     files.set(entry.name, bytes);
   }
+  return readPetFiles(files);
+}
+
+export function validatePetFolder(entries) {
+  check(entries.length > 0 && entries.length <= PET_FILE_COUNT_LIMIT, "folder file count");
+  const names = new Set();
+  let total = 0;
+  for (const entry of entries) {
+    const name = safePath(entry?.name);
+    const canonical = name.normalize("NFC").toLowerCase();
+    check(!names.has(canonical), "duplicate path");
+    names.add(canonical);
+    check(isPetPackageFile(name), "unsupported file in pet folder");
+    check(Number.isInteger(entry.size) && entry.size >= 0 && entry.size <= PET_FILE_LIMIT, "file size");
+    total += entry.size;
+  }
+  check(total <= PET_PACKAGE_LIMIT, "folder size");
+  return total;
+}
+
+export async function readPetFiles(files) {
   const manifests = [...files.keys()].filter((name) => /(?:^|\/)pet\.json$/iu.test(name));
   check(manifests.length === 1, "expected one pet.json");
   const manifestPath = manifests[0];
   const raw = files.get(manifestPath);
   check(raw.length <= 32 * 1024, "manifest size");
   const manifest = JSON.parse(utf8.decode(raw));
+  check(manifest && typeof manifest === "object" && !Array.isArray(manifest), "pet.json must contain an object");
   safePath(manifest.spritesheetPath);
   check(/\.(?:png|webp)$/iu.test(manifest.spritesheetPath), "sprite format");
   const prefix = manifestPath.slice(0, -8);

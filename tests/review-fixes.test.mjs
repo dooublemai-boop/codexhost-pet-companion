@@ -13,6 +13,7 @@ import { makeZip, pngAtlas } from "./fixtures/archive.mjs";
 const cleanup = [];
 afterEach(async () => {
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   for (const close of cleanup.splice(0).reverse()) await close();
 });
 const temporary = async () => {
@@ -95,6 +96,7 @@ it("ignores non-string tags without losing pets in the same gallery frame", () =
 it("calculates local pages and totals from the same valid gallery entries", async () => {
   const pets = Array.from({ length: 12 }, (_, index) => ({ ...galleryPet(`invalid-${index}`), spritesheetUrl: "https://unrelated.example/pet.png" }));
   pets.push(galleryPet("valid"));
+  vi.stubEnv("no_proxy", "*");
   vi.stubGlobal("fetch", async () => new Response(gallery(pets)));
   expect(await searchMarket({ market: "codexpets" })).toMatchObject({ total: 1, hasMore: false, pets: [{ id: "valid" }] });
 });
@@ -111,6 +113,7 @@ it("keeps an installed pet selected and intact when its replacement image cannot
   const installed = await library.install({ key, name: "Existing" }, archive());
   let settings = { selectedKey: key };
   const handlers = new Map();
+  vi.stubEnv("no_proxy", "*");
   vi.stubGlobal("fetch", async (url) =>
     String(url).endsWith("/download")
       ? new Response(archive({ sprite: png.subarray(0, 33) }))

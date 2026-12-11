@@ -2,6 +2,7 @@ import { createSprite, petState, spriteBlob, previewThumbnail } from "../shared/
 import { translate } from "./strings.mjs";
 import { createSizeSlider } from "../shared/size-slider.mjs";
 import { createResultEvents, mergeResults } from "../shared/result-events.mjs";
+import { isPetPackageFile, PET_FILE_COUNT_LIMIT, PET_PACKAGE_LIMIT, PET_UPLOAD_CHUNK } from "../shared/pet-package.mjs";
 
 export function mount(root, api) {
   const doc = root.ownerDocument;
@@ -14,8 +15,29 @@ export function mount(root, api) {
     <div class="notice" role="status" hidden></div>
     <section class="current panel"><div class="current-copy"><p class="eyebrow" data-label="current"></p><h2 class="current-name"></h2><p class="current-meta"></p><div class="activity"><span class="state-chip"></span><span class="counts"></span></div><div class="current-actions"><button class="ack secondary" data-label="acknowledge"></button><button class="clear quiet" data-label="clear"></button></div></div><div class="current-preview"><div class="orbit"></div><canvas hidden></canvas><span class="empty-art" aria-hidden="true">✧</span></div></section>
     <section class="preferences panel"><div class="section-head"><h2 data-label="preferencesTitle"></h2></div><label class="setting"><span><strong data-label="desktop"></strong><small data-label="desktopHint"></small></span><input class="desktop-visible" type="checkbox"></label><p class="native-unavailable" data-label="noNative" hidden></p><label class="setting"><span><strong data-label="favicon"></strong><small data-label="faviconHint"></small></span><input class="favicon-visible" type="checkbox"></label><label class="setting"><span><strong data-label="hover"></strong><small data-label="hoverHint"></small></span><input class="hover-expand" type="checkbox"></label><label class="setting"><span><strong data-label="bubble"></strong></span><input class="show-status" type="checkbox"></label><label class="setting"><span><strong data-label="lock"></strong><small data-label="lockHint"></small></span><input class="lock-position" type="checkbox"></label><label class="setting size-setting"><strong data-label="size"></strong><input class="size" type="range" min="120" max="260" step="4"><output class="size-value"></output></label><p class="window-error" role="status" hidden></p></section>
-    <section class="library-section"><div class="section-head"><div><p class="eyebrow" data-label="library"></p><h2 data-label="libraryTitle"></h2></div><span class="library-count"></span></div><div class="library-grid"></div></section>
-    <section class="market-section"><div class="section-head"><div><p class="eyebrow" data-label="market"></p><h2 data-label="marketTitle"></h2></div><button class="refresh quiet" data-label="refresh"></button></div><form class="market-tools"><select class="market-select"><option value="codex-pets">Codex Pets</option><option value="petdex">Petdex</option><option value="codexpets">CodexPets.net</option></select><input class="search" type="search" maxlength="160"><button type="submit" data-label="search"></button></form><div class="market-message" role="status"></div><div class="market-grid"></div><div class="pager"><button class="previous secondary" data-label="previous"></button><span class="page-label"></span><button class="next secondary" data-label="next"></button></div></section>
+    <section class="library-section">
+      <div class="section-head"><div><p class="eyebrow" data-label="library"></p><h2 data-label="libraryTitle"></h2></div><span class="library-count"></span></div>
+      <div class="import-tools">
+        <button type="button" class="import-zip secondary" data-label="importZip" aria-describedby="pet-import-hint"></button>
+        <button type="button" class="import-folder secondary" data-label="importFolder" aria-describedby="pet-import-hint"></button>
+        <input class="pet-zip" type="file" accept=".zip,application/zip" hidden>
+        <input class="pet-folder" type="file" webkitdirectory multiple hidden>
+        <small id="pet-import-hint" data-label="importHint"></small>
+      </div>
+      <p class="import-message" role="status" hidden></p>
+      <div class="library-grid"></div>
+    </section>
+    <section class="market-section"><div class="section-head"><div><p class="eyebrow" data-label="market"></p><h2 data-label="marketTitle"></h2></div><button class="refresh quiet" data-label="refresh"></button></div><form class="market-tools"><select class="market-select"><option value="codex-pets">Codex Pets</option><option value="petdex">Petdex</option><option value="codexpets">CodexPets.net</option></select><input class="search" type="search" maxlength="160"><button type="submit" data-label="search"></button></form>
+      <details class="market-proxy">
+        <summary data-label="proxyTitle"></summary>
+        <form class="proxy-form">
+          <input class="proxy-address" type="text" inputmode="url" maxlength="2048" placeholder="http://127.0.0.1:7890" aria-describedby="pet-proxy-hint" autocomplete="off" spellcheck="false">
+          <button type="submit" class="secondary" data-label="proxySave"></button>
+        </form>
+        <small id="pet-proxy-hint" data-label="proxyHint"></small>
+        <p class="proxy-message" role="status" hidden></p>
+      </details>
+      <div class="market-message" role="status"></div><div class="market-grid"></div><div class="pager"><button class="previous secondary" data-label="previous"></button><span class="page-label"></span><button class="next secondary" data-label="next"></button></div></section>
     <footer><span data-label="downloaded"></span><div><a href="https://codex-pets.net/" target="_blank" rel="noreferrer">Codex Pets ↗</a><a href="https://petdex.dev/" target="_blank" rel="noreferrer">Petdex ↗</a><a href="https://codexpets.net/gallery" target="_blank" rel="noreferrer">CodexPets.net ↗</a></div></footer>
   </section>`;
   const query = (selector) => root.querySelector(selector);
@@ -33,13 +55,24 @@ export function mount(root, api) {
     signal.throwIfAborted();
     return result;
   };
-  const show = (text, error = false) => {
+  const operationError = (error) =>
+    error?.message === "Extension backend could not complete the call"
+      ? message("backendCallFailed")
+      : error?.message || message("unavailable");
+  const petImportValue = (reply) => {
+    if (reply.error) throw new Error(reply.error);
+    return reply.value;
+  };
+  const setInlineStatus = (selector, text, error = false) => {
     if (signal.aborted) return;
-    const node = query(".notice");
+    const node = query(selector);
     node.textContent = text;
     node.hidden = !text;
     node.dataset.error = String(error);
   };
+  const show = (text, error) => setInlineStatus(".notice", text, error);
+  const showImport = (text, error) => setInlineStatus(".import-message", text, error);
+  const showProxy = (text, error) => setInlineStatus(".proxy-message", text, error);
   const run = (operation) =>
     void Promise.resolve()
       .then(operation)
@@ -93,6 +126,12 @@ export function mount(root, api) {
   on(".current-preview canvas", "pointerleave", () => hoverPet(false));
   on(".current-preview canvas", "pointercancel", () => hoverPet(false));
   doc.defaultView?.addEventListener("blur", () => hoverPet(false), { signal });
+  const proxyInput = query(".proxy-address");
+  const importButtons = [query(".import-zip"), query(".import-folder")];
+  let uploading = false;
+  const updateImportButtons = () => {
+    for (const button of importButtons) button.disabled = uploading || snapshot?.job?.state === "working";
+  };
   let poll,
     libraryFingerprint = "",
     searchGeneration = 0,
@@ -110,6 +149,7 @@ export function mount(root, api) {
     query(".search").placeholder = message("searchPlaceholder");
     query(".search").setAttribute("aria-label", message("search"));
     query(".market-select").setAttribute("aria-label", message("marketLabel"));
+    query(".proxy-address").setAttribute("aria-label", message("proxyTitle"));
   };
   const loadPreview = async (image, pet) => {
     try {
@@ -163,7 +203,7 @@ export function mount(root, api) {
       element("summary", "", message("attribution")),
       element("p", "", `${message("creator")}: ${pet.author || message("unknown")}`),
     );
-    details.append(element("p", "", pet.license || message("noLicense")));
+    details.append(element("p", "", pet.license || message(pet.market === "local" ? "noLocalLicense" : "noLicense")));
     if (pet.sourceUrl) {
       const link = element("a", "", `${message("source")} ↗`);
       link.href = pet.sourceUrl;
@@ -280,7 +320,7 @@ export function mount(root, api) {
     const { status, unread } = petState(snapshot.activity, seen);
     query(".current-name").textContent = petName(pet);
     query(".current-meta").textContent = pet
-      ? `${pet.author || message("unknown")} · ${pet.market}`
+      ? `${pet.author || message("unknown")} · ${pet.market === "local" ? message("localPet") : pet.market}`
       : message("noPetDetail");
     query(".state-chip").textContent = message(status);
     query(".state-chip").dataset.state = status;
@@ -311,8 +351,13 @@ export function mount(root, api) {
     );
     query(".window-error").textContent = snapshot.windowError;
     query(".window-error").hidden = !snapshot.windowError;
+    const savedProxy = snapshot.settings.marketProxy ?? "";
+    const editedProxy = proxyInput.value !== proxyInput.defaultValue;
+    proxyInput.defaultValue = savedProxy;
+    if (!editedProxy) proxyInput.value = savedProxy;
+    updateImportButtons();
     const fingerprint = JSON.stringify([
-      snapshot.pets.map((value) => [value.key, value.digest]),
+      snapshot.pets.map((value) => [value.key, value.digest, value.installedAt]),
       pet?.key,
       locale,
     ]);
@@ -320,13 +365,19 @@ export function mount(root, api) {
       libraryFingerprint = fingerprint;
       renderLibrary();
     }
-    if (snapshot.job?.state === "working") show(message("downloading"));
-    else if (snapshot.job && `${snapshot.job.id}:${snapshot.job.state}` !== lastJob) {
-      show(
-        snapshot.job.state === "failed" ? snapshot.job.error : message("adopted"),
-        snapshot.job.state === "failed",
-      );
-      lastJob = `${snapshot.job.id}:${snapshot.job.state}`;
+    const job = snapshot.job;
+    if (job) {
+      const importing = job.kind === "import";
+      const notify = importing ? showImport : show;
+      const identity = `${job.id}:${job.state}:${locale}`;
+      if (identity !== lastJob) {
+        const failed = job.state === "failed";
+        const label = job.state === "working"
+          ? (importing ? "importing" : "downloading")
+          : (importing ? "imported" : "adopted");
+        notify(failed ? job.error : message(label), failed);
+        lastJob = identity;
+      }
     }
   };
   async function refreshStatus() {
@@ -360,6 +411,8 @@ export function mount(root, api) {
         page,
       });
       if (generation !== searchGeneration) return;
+      if (result.error)
+        throw new Error(result.error === "Market request timed out" ? message("marketTimeout") : result.error);
       hasMore = result.hasMore;
       marketEvents.abort();
       marketEvents = new AbortController();
@@ -413,6 +466,70 @@ export function mount(root, api) {
       statusMessage.append(retry);
     }
   };
+  const importPet = async (input, folder) => {
+    const chosen = [...input.files];
+    input.value = "";
+    if (!chosen.length || uploading) return;
+    uploading = true;
+    updateImportButtons();
+    showImport(message("importing"));
+    let id;
+    try {
+      const entries = chosen.map((file) => ({
+        name: folder ? file.webkitRelativePath.split("/").slice(1).join("/") : file.name,
+        file,
+      })).filter(({ name }) => !folder || isPetPackageFile(name));
+      if (folder && !entries.some(({ name }) => /(?:^|\/)pet\.json$/iu.test(name)))
+        throw new Error(message("missingPetManifest"));
+      if (entries.length > PET_FILE_COUNT_LIMIT)
+        throw new Error(message("tooManyPetFiles"));
+      const size = entries.reduce((total, { file }) => total + file.size, 0);
+      if (!size || size > PET_PACKAGE_LIMIT) throw new Error(message("invalidPetSize"));
+      const bundle = folder ? new Blob(entries.map(({ file }) => file)) : entries[0].file;
+      id = petImportValue(await api.backend.invoke("beginPetImport", {
+        size,
+        ...(folder ? { files: entries.map(({ name, file }) => ({ name, size: file.size })) } : {}),
+      }));
+      for (let offset = 0; offset < size; offset += PET_UPLOAD_CHUNK) {
+        signal.throwIfAborted();
+        const part = new Uint8Array(await bundle.slice(offset, offset + PET_UPLOAD_CHUNK).arrayBuffer());
+        let binary = "";
+        for (const byte of part) binary += String.fromCharCode(byte);
+        petImportValue(await call("uploadPetChunk", { id, offset, data: btoa(binary) }));
+      }
+      petImportValue(await call("finishPetImport", { id }));
+      id = undefined;
+      await refreshStatus();
+    } catch (error) {
+      showImport(operationError(error), true);
+    } finally {
+      if (id) void api.backend.invoke("cancelPetImport", { id }).catch(() => undefined);
+      uploading = false;
+      if (!signal.aborted) updateImportButtons();
+    }
+  };
+  on(".import-zip", "click", () => query(".pet-zip").click());
+  on(".import-folder", "click", () => query(".pet-folder").click());
+  on(".pet-zip", "change", (event) => void importPet(event.target, false));
+  on(".pet-folder", "change", (event) => void importPet(event.target, true));
+  on(".proxy-form", "submit", (event) => {
+    event.preventDefault();
+    const button = query(".proxy-form button");
+    button.disabled = true;
+    const address = proxyInput.value;
+    void call("saveMarketProxy", { address }).then((result) => {
+      if (result.error) throw new Error(message(result.error));
+      if (proxyInput.value === address) proxyInput.value = result.address;
+      proxyInput.defaultValue = result.address;
+      showProxy(message("proxySaved"));
+      page = 1;
+      void search();
+    }).catch((error) => {
+      showProxy(operationError(error), true);
+    }).finally(() => {
+      button.disabled = false;
+    });
+  });
   on(".market-tools", "submit", (event) => {
     event.preventDefault();
     page = 1;
