@@ -54,49 +54,66 @@ export async function createLibrary(dataDir) {
       continue;
     }
   }
+  async function store(pet, parsed) {
+    if (!pets.has(pet.key) && pets.size >= MAX_PETS)
+      throw new Error("Your library is full (64 pets). Remove a pet before adding another.");
+    const previous = pets.get(pet.key);
+    const record = {
+      ...pet,
+      builtin: false,
+      renderer: "atlas",
+      name:
+        typeof parsed.manifest.displayName === "string"
+          ? parsed.manifest.displayName.slice(0, 128)
+          : pet.name,
+      version: parsed.version,
+      mime: parsed.mime,
+      bytes: parsed.image.length,
+      digest: hash(parsed.image),
+      manifest: parsed.manifest,
+      licenses: parsed.licenses,
+      license:
+        pet.license ||
+        (typeof parsed.manifest.license === "string"
+          ? parsed.manifest.license.slice(0, 1024)
+          : ""),
+      installedAt: new Date().toISOString(),
+    };
+    const serialized = JSON.stringify(record);
+    if (Buffer.byteLength(serialized) > MAX_RECORD_BYTES)
+      throw new Error("Pet record exceeds the 256 KiB storage limit");
+    await atomic(spritePath(record), parsed.image);
+    await atomic(filename(pet.key, "json"), serialized);
+    pets.set(pet.key, record);
+    if (
+      previous &&
+      previous.digest !== record.digest &&
+      ![...pets.values()].some((entry) => entry.digest === previous.digest)
+    )
+      await rm(spritePath(previous), { force: true }).catch(() => undefined);
+    return record;
+  }
   return {
     list: () => [...builtins.values()].map((entry) => entry.pet).concat([...pets.values()]),
     get: (key) => builtins.get(key)?.pet ?? pets.get(key),
     async install(pet, zip) {
       if (isBuiltinPetKey(pet.key)) throw new Error("The built-in pet cannot be replaced");
-      if (!pets.has(pet.key) && pets.size >= MAX_PETS)
-        throw new Error("Your library is full (64 pets). Remove a pet before downloading another.");
-      const parsed = await readPetArchive(zip);
-      const previous = pets.get(pet.key);
-      const record = {
-        ...pet,
-        builtin: false,
-        renderer: "atlas",
-        name:
-          typeof parsed.manifest.displayName === "string"
-            ? parsed.manifest.displayName.slice(0, 128)
-            : pet.name,
-        version: parsed.version,
-        mime: parsed.mime,
-        bytes: parsed.image.length,
-        digest: hash(parsed.image),
-        manifest: parsed.manifest,
-        licenses: parsed.licenses,
-        license:
-          pet.license ||
-          (typeof parsed.manifest.license === "string"
-            ? parsed.manifest.license.slice(0, 1024)
-            : ""),
-        installedAt: new Date().toISOString(),
-      };
-      const serialized = JSON.stringify(record);
-      if (Buffer.byteLength(serialized) > MAX_RECORD_BYTES)
-        throw new Error("Pet record exceeds the 256 KiB storage limit");
-      await atomic(spritePath(record), parsed.image);
-      await atomic(filename(pet.key, "json"), serialized);
-      pets.set(pet.key, record);
-      if (
-        previous &&
-        previous.digest !== record.digest &&
-        ![...pets.values()].some((entry) => entry.digest === previous.digest)
-      )
-        await rm(spritePath(previous), { force: true }).catch(() => undefined);
-      return record;
+      return store(pet, await readPetArchive(zip));
+    },
+    async installLocal(parsed) {
+      const { manifest, image } = parsed;
+      const text = (value, limit) => typeof value === "string" ? value.trim().slice(0, limit) : "";
+      const id = typeof manifest.id === "string" && /^[\p{L}\p{N}][\p{L}\p{N}._-]{0,127}$/u.test(manifest.id)
+        ? manifest.id
+        : hash(image);
+      return store({
+        key: `local:${id}`,
+        id,
+        market: "local",
+        name: text(manifest.id, 128) || "Local pet",
+        description: text(manifest.description, 1024),
+        author: text(manifest.author, 128),
+      }, parsed);
     },
     async sprite(key) {
       if (builtins.has(key)) return builtins.get(key).image;

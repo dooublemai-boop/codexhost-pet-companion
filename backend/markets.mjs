@@ -43,7 +43,7 @@ export function normalizePet(market, row) {
   };
 }
 
-export async function searchMarket({ market = "codex-pets", query = "", page = 1 } = {}, signal) {
+export async function searchMarket({ market = "codex-pets", query = "", page = 1 } = {}, signal, proxy) {
   if (!markets.some((entry) => entry.id === market)) throw new Error("Unknown market");
   if (
     !Number.isInteger(page) ||
@@ -57,6 +57,7 @@ export async function searchMarket({ market = "codex-pets", query = "", page = 1
     const html = await readMarketText("https://codexpets.net/gallery", {
       signal,
       limit: 4 * 1024 * 1024,
+      proxy,
     });
     const rows = readGallery(html);
     const filtered = rows.filter(
@@ -94,7 +95,7 @@ export async function searchMarket({ market = "codex-pets", query = "", page = 1
     url.searchParams.set("limit", "12");
     url.searchParams.set("cursor", String((page - 1) * 12));
   }
-  const payload = await json(url.href, { signal });
+  const payload = await json(url.href, { signal, proxy });
   if (!Array.isArray(payload.pets)) throw new Error("The market returned an invalid listing");
   const pets = payload.pets.slice(0, 12).flatMap((row) => {
     try {

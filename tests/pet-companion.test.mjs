@@ -15,6 +15,7 @@ import { DEFAULT_PET_KEY, MAID_PET_KEY } from "../backend/builtin.mjs";
 const cleanup = [];
 afterEach(async () => {
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   for (const close of cleanup.splice(0).reverse()) await close();
 });
 const images = new Map([1, 2].map((version) => [version, pngAtlas(version)]));
@@ -75,6 +76,7 @@ it("normalizes public markets and refuses credential-bearing or unrelated asset 
   expect(() =>
     normalizePet("petdex", { ...row, zipUrl: "https://secret@assets.petdex.dev/boba.zip" }),
   ).toThrow();
+  vi.stubEnv("no_proxy", "*");
   vi.stubGlobal("fetch", async (url) => {
     expect(new URL(url).searchParams.get("cursor")).toBe("12");
     return Response.json({ pets: [row], nextCursor: 24, total: 30 });
@@ -342,6 +344,7 @@ it("adopts market data, retains license details and keeps the installed library 
     previewUrl: "/preview.webp",
   };
   const largePreview = Buffer.concat([image(), Buffer.alloc(1800 * 1024)]);
+  vi.stubEnv("no_proxy", "*");
   vi.stubGlobal("fetch", async (url) => {
     if (String(url).endsWith("/download")) return new Response(archive());
     if (String(url).endsWith("/preview.webp")) return new Response(largePreview);

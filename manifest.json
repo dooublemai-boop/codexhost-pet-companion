@@ -1,7 +1,7 @@
 {
   "manifestVersion": 2,
   "id": "pet-companion",
-  "version": "1.0.16",
+  "version": "1.0.18",
   "name": { "en": "Pet Companion", "zh-CN": "宠物伙伴" },
   "description": {
     "en": "Meet the expressive Otter Maid and 3D cyan-screen CodexHost Otter in a tiered obsidian floating companion with inline sub-agent trees, folded completion cards, and Desktop/Web thread-tree sync.",

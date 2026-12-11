@@ -2,6 +2,9 @@ import { randomUUID } from "node:crypto";
 import { createLibrary } from "./library.mjs";
 import { markets, searchMarket } from "./markets.mjs";
 import { download } from "./network.mjs";
+import { normalizeMarketProxy } from "./proxy.mjs";
+import { createPetUpload } from "./pet-upload.mjs";
+import { PET_PACKAGE_LIMIT } from "../shared/pet-package.mjs";
 import { imageInfo } from "./archive.mjs";
 import { createWindowServer } from "./window-server.mjs";
 import { createSizePreview } from "./size-preview.mjs";
@@ -30,12 +33,14 @@ const defaults = {
   showStatus: true,
   lockPosition: false,
   size: 192,
+  marketProxy: "",
 };
 
 export async function activate(ctx) {
   if (!ctx.activity)
     throw new Error("Update CodexHost to a version with extension activity services");
   const library = await createLibrary(ctx.dataDir);
+  const uploads = createPetUpload();
   const controller = new AbortController();
   const catalog = new Map();
   const previews = new Map();
@@ -225,6 +230,7 @@ export async function activate(ctx) {
       if (sizeRequest && !sizePreview.claim(sizeRequest, true)) return snapshot();
       const current = await ctx.readSettings();
       const next = { ...defaults, ...current };
+      if (Object.hasOwn(change, "marketProxy")) next.marketProxy = normalizeMarketProxy(change.marketProxy);
       if (Object.hasOwn(change, "selectedKey")) {
         if (change.selectedKey !== "" && !library.get(change.selectedKey))
           throw new Error("Pet is not installed");
@@ -404,14 +410,32 @@ export async function activate(ctx) {
     void refresh().catch(() => undefined);
     return result;
   });
+  ctx.handle("saveMarketProxy", async (input) => {
+    let address;
+    try {
+      address = normalizeMarketProxy(input?.address);
+    } catch {
+      return { error: "invalidProxy" };
+    }
+    try {
+      await configure({ marketProxy: address });
+      return { address };
+    } catch {
+      return { error: "proxySaveFailed" };
+    }
+  });
   ctx.handle("markets", () => markets);
   ctx.handle("search", async (input) => {
-    const result = await searchMarket(input ?? {}, controller.signal);
-    for (const pet of result.pets) {
-      catalog.set(pet.key, pet);
-      if (catalog.size > 240) catalog.delete(catalog.keys().next().value);
+    try {
+      const result = await searchMarket(input ?? {}, controller.signal, values.marketProxy);
+      for (const pet of result.pets) {
+        catalog.set(pet.key, pet);
+        if (catalog.size > 240) catalog.delete(catalog.keys().next().value);
+      }
+      return result;
+    } catch (error) {
+      return { error: error instanceof Error ? error.message.slice(0, 240) : "Market request failed" };
     }
-    return result;
   });
   ctx.handle("preview", async ({ key, offset = 0 } = {}) => {
     const pet = catalog.get(key) ?? library.get(key);
@@ -424,6 +448,7 @@ export async function activate(ctx) {
         const bytes = await download(pet.previewUrl, {
           limit: 8 * 1024 * 1024,
           signal: controller.signal,
+          proxy: values.marketProxy,
         });
         const info = imageInfo(bytes);
         if (info.width * info.height > 5_000_000)
@@ -442,29 +467,71 @@ export async function activate(ctx) {
       return null;
     }
   });
-  ctx.handle("install", ({ key } = {}) => {
-    if (job?.state === "working") throw new Error("A pet download is already running");
-    const pet = catalog.get(key);
-    if (!pet) throw new Error("Refresh the market listing before downloading");
-    const current = (job = { id: randomUUID(), key, state: "working", error: "" });
+  const assertPetJobIdle = () => {
+    if (closed) throw new Error("Extension is closed");
+    if (job?.state === "working") throw new Error("Wait for the current pet download or import to finish");
+  };
+  const startPetJob = (kind, key, install) => {
+    const current = (job = { id: randomUUID(), kind, key, state: "working", error: "" });
     void (async () => {
-      const zip = await download(pet.downloadUrl, {
-        limit: 16 * 1024 * 1024,
-        signal: controller.signal,
-        timeoutMs: 30_000,
-      });
+      const pet = await install();
       if (closed) return;
-      await serialize(() => library.install(pet, zip));
-      if (closed) return;
-      await configure({ selectedKey: key });
+      current.key = pet.key;
+      try {
+        await configure({ selectedKey: pet.key });
+      } catch {
+        throw new Error("The pet was added to your collection, but CodexHost could not save the selection");
+      }
       current.state = "complete";
       windowAttempt = 0;
+      void refresh().catch(() => undefined);
     })().catch((error) => {
       current.state = "failed";
-      current.error = error instanceof Error ? error.message.slice(0, 240) : "Download failed";
+      current.error = error instanceof Error ? error.message.slice(0, 240) : "Could not add the pet";
     });
     return current;
+  };
+  ctx.handle("install", ({ key } = {}) => {
+    assertPetJobIdle();
+    const pet = catalog.get(key);
+    if (!pet) throw new Error("Refresh the market listing before downloading");
+    return startPetJob("download", key, async () => {
+      const zip = await download(pet.downloadUrl, {
+        limit: PET_PACKAGE_LIMIT,
+        signal: controller.signal,
+        proxy: values.marketProxy,
+        timeoutMs: 30_000,
+      });
+      return serialize(() => {
+        controller.signal.throwIfAborted();
+        return library.install(pet, zip);
+      });
+    });
   });
+  const petImportReply = (handler) => (input) => {
+    try {
+      return { value: handler(input) };
+    } catch (error) {
+      return { error: error instanceof Error ? error.message.slice(0, 240) : "Could not import the pet" };
+    }
+  };
+  ctx.handle("beginPetImport", petImportReply((input) => {
+    assertPetJobIdle();
+    return uploads.start(input);
+  }));
+  ctx.handle("uploadPetChunk", petImportReply(uploads.append));
+  ctx.handle("cancelPetImport", uploads.cancel);
+  ctx.handle("finishPetImport", petImportReply(({ id } = {}) => {
+    assertPetJobIdle();
+    const parsed = uploads.finish(id);
+    return startPetJob("import", "", async () => {
+      const pet = await parsed;
+      return serialize(() => {
+        controller.signal.throwIfAborted();
+        return library.installLocal(pet);
+      });
+    });
+  }));
   ctx.handle("sprite", async ({ key, digest, offset = 0 } = {}) => {
     if (
       typeof key !== "string" ||
@@ -482,7 +549,7 @@ export async function activate(ctx) {
     };
   });
   ctx.handle("remove", async ({ key } = {}) => {
-    if (job?.state === "working") throw new Error("Wait for the current download to finish");
+    assertPetJobIdle();
     if (typeof key !== "string" || !library.get(key)) throw new Error("Pet is not installed");
     if (isBuiltinPetKey(key)) throw new Error("The built-in pet cannot be removed");
     if (values.selectedKey === key) await configure({ selectedKey: DEFAULT_PET_KEY });
@@ -494,6 +561,7 @@ export async function activate(ctx) {
     closed = true;
     settlePendingOpen(false);
     controller.abort();
+    uploads.clear();
     clearTimeout(timer);
     sizePreview.dispose();
     await ctx.windows?.close();
